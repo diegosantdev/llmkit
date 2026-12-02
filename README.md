@@ -1,18 +1,19 @@
 # llmkit
 
-**Practical workflows and tested guardrails for AI-assisted coding.** 21 focused skills, 2 review agents, local recovery and optional Codex and Claude Code hooks.
+**Practical workflows and tested guardrails for AI-assisted coding (`v0.3.0`).** 21 focused skills, 2 review agents, local file checkpoints, optional Codex and Claude Code hooks, and **Diff Guard** (Scope Guard, Git diff inspection, test-evidence tracking, and Completion Guard).
 
 Use the direct path for a small edit, a testable plan for a feature, and stronger checks for data changes or releases. Preserve the project's stack and the user's existing work.
 
 ## What improves the workflow
 
 - **Local setup:** preview the files, choose 8 core skills or the full set, update only unchanged files recorded by the installer, and cleanly uninstall per target when needed.
+- **Diff Guard (`v0.3.0`):** capture a Git session baseline (preserving pre-existing developer changes), enforce authorized file scopes, detect out-of-scope edits, deletions, added secrets, dependency/config changes and weakened tests, link unmasked test evidence to the exact diff fingerprint, and block premature completion with anti-loop caps.
 - **Proportional process:** no spec ceremony for a typo, no repeated approval for already authorized work.
-- **Recovery:** snapshot explicit working files and verify/recover their bytes to a new directory without touching Git.
-- **Focused safety:** credential scanning includes examples and comments; command checks cover representative Bash and PowerShell hazards.
+- **Recovery:** snapshot explicit working files and verify/recover their bytes to a new directory without touching Git (and optionally integrate pre-task checkpoints with `llmkit-diff start --checkpoint`).
+- **Focused safety:** credential scanning includes examples and comments; command checks cover representative Bash and PowerShell hazards plus Diff Guard tamper/self-approval attempts.
 - **Evidence:** automated infrastructure tests, behavior evaluation rubrics, and isolated Git workflow benchmarks.
 
-The [ecosystem audit of 18 projects](docs/ecosystem-audit.md) and the [architecture comparison](docs/gap-analysis.md) explain the design tradeoffs behind this toolkit.
+See [CHANGELOG.md](CHANGELOG.md) for release history, [docs/diff-guard.md](docs/diff-guard.md) for Diff Guard details, and the [ecosystem audit of 18 projects](docs/ecosystem-audit.md) plus [architecture comparison](docs/gap-analysis.md) for the design tradeoffs behind this toolkit.
 
 ## Install locally
 
@@ -62,16 +63,39 @@ Then use `/llmkit:start`, `/llmkit:checkpoint` or `/llmkit:ship`. This is the do
 
 Review agents: [reviewer](agents/reviewer.md), [security-reviewer](agents/security-reviewer.md). Project templates: [AGENTS.md](templates/AGENTS.md.template), [CLAUDE.md](templates/CLAUDE.md.template), [PRODUCT.md](templates/PRODUCT.md.template), [DECISIONS.md](templates/DECISIONS.md.template), [HANDOFF.md](templates/HANDOFF.md.template). Adapt templates to real project commands; setup does not copy them.
 
+## Diff Guard (`v0.3.0`)
+
+Diff Guard is opt-in per project via `.llmkit/diff-guard.json` (default mode: `warn`; explicit `strict` mode blocks violations; `observe` logs only). When absent or disabled, `llmkit` preserves `v0.2.0` hook behavior unchanged.
+
+```text
+npm run diff -- init --project "../my-app" --mode warn --scope "src/auth/**" --scope "tests/auth.test.ts"
+npm run diff -- start --project "../my-app" --checkpoint "../my-app-baseline"
+npm run diff -- status --project "../my-app"
+npm run diff -- check --project "../my-app"
+npm run diff -- report --project "../my-app"
+npm run diff -- compat
+```
+
+When linked via npm (`npm link`), invoke the same commands with `llmkit-diff`. Explicit exception approvals use `llmkit-diff approve --project "../my-app" --scope "..." --reason "..." --confirm-human` outside agent runtimes. See [the Diff Guard guide](docs/diff-guard.md) for policy options, test-evidence rules, anti-loop caps, and checkpoint recovery integration.
+
 ## Hooks
 
-When the Claude Code host loads this plugin and executes its hooks:
+When a compatible Claude Code or Codex host loads and trusts this plugin's hooks:
 
-- **guard-bash** checks `Bash` and `PowerShell` calls for representative catastrophic literal commands, including root/home deletion (with `${env:USERPROFILE}`, unquoted Bash `$IFS`/`${IFS}` word splitting and joined `cmd` switches such as `rd /s/q`), protected-branch force pushes and download/decode-to-shell patterns (`|` pipes, `base64 -d | sh`, PowerShell `FromBase64String` into `iex`, `iex (irm ...)` and shell command substitutions). Ordinary local build cleanup stays allowed.
-- **secret-scan** checks new `Write`, `Edit` and legacy `MultiEdit` content for recognized credential shapes (provider keys, private key blocks, package/VCS tokens and non-local/non-placeholder DB URIs), including example/template files. Use visibly incomplete placeholders such as `<your_api_key>`. It does not print detected values.
+- **PreToolUse:**
+  - **guard-bash** checks `Bash` and `PowerShell` calls for representative catastrophic literal commands (root/home deletion including `${env:USERPROFILE}`, unquoted `$IFS` splitting, joined `cmd` switches, protected-branch force pushes, download/decode-to-shell patterns) plus attempts to self-approve Diff Guard exceptions or tamper with `.llmkit/diff-*.json`.
+  - **secret-scan** checks new `Write`, `Edit` and legacy `MultiEdit` content (Claude Code) or added lines in `apply_patch` (Codex) for recognized credential shapes without echoing detected values.
+  - **diff-pre-tool / codex-pre-tool** enforces `.llmkit/**` protection, symlink/traversal rejection, `protectedPaths`, and authorized scope globs when Diff Guard is active.
+- **PostToolUse (`diff-post-tool` / `codex-post-tool`):** inspects Git changes against the session baseline after shell or file edits and records hash-chained test evidence bound to the exact diff fingerprint (rejecting failure-masking commands like `|| true` or `--passWithNoTests`).
+- **Stop (`diff-stop` / `codex-stop`):** Completion Guard verifies diff, scope, and fresh test evidence before finishing, with dual anti-loop caps (`2` per diff fingerprint, `5` global per task), exiting as `UNVERIFIED` or `VIOLATIONS_PENDING` on cap — never `PASS` and never automatic rollback (`autoRollback` is enforced `false`).
 
-Session switches `LLMKIT_GUARD=off` and `LLMKIT_SECRET_SCAN=off` disable the corresponding hook in the current session.
+Session switches `LLMKIT_GUARD=off`, `LLMKIT_SECRET_SCAN=off`, and `LLMKIT_DIFF_GUARD=off` disable the corresponding hook in the current session.
 
-For the Codex adapter, the host payload is `Bash` or `apply_patch`; the credential check inspects patch additions. Use one runtime-specific route and review hook trust in that client.
+### Technical boundaries
+
+- **Not a sandbox:** Hooks and Diff Guard are local workflow guardrails and heuristics — **not** an OS sandbox and **not** a security boundary against processes running with the same filesystem permissions.
+- **No automatic activation:** Copying skills via `setup` never enables hooks; hooks enforce only when explicitly loaded and trusted in a compatible client version.
+- **Human approval & test limits:** `process.stdin.isTTY` does not prove human presence (agents can spawn pseudoterminals), and a test exit code of `0` only confirms the recorded command ran cleanly on that diff fingerprint — not the absence of bugs. Keep host sandboxing, native approval prompts, and code review enabled.
 
 ## Recover selected files
 

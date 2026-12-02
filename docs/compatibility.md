@@ -9,14 +9,23 @@ The installer copies files and `doctor` checks installed file integrity against 
 | Skills | `.agents/skills/`, core or full | `.claude/skills/`, core or full | Plugin `skills/` | Plugin `skills/` |
 | Review agents | Not installed | `.claude/agents/` in full | No adapter | Plugin `agents/` |
 | Workflow commands | Invoke skills directly | `.claude/commands/llmkit/` in full | Invoke skills directly | Plugin `commands/` |
-| Safety hooks | Separate opt-in project JSON | Not configured | `hooks/codex.json`, separate trust review | `hooks/hooks.json` |
-| Evidence | Files tested; project hook discovery tested separately | Files tested | Local install, hook discovery, cached launcher tested | Manifest/script tests |
+| Safety hooks (`PreToolUse`) | Separate opt-in `.codex/hooks.json` | Not configured | `hooks/codex.json`, separate trust review | `hooks/hooks.json` |
+| Diff Guard (`PostToolUse` + `Stop`) | Separate opt-in `.codex/hooks.json` + `.llmkit/diff-guard.json` | CLI (`llmkit-diff`) only; no auto hooks | `hooks/codex.json` + `.llmkit/diff-guard.json` | `hooks/hooks.json` + `.llmkit/diff-guard.json` |
+| Evidence | Files tested; project hook discovery tested separately | Files tested | Local install, 3-event discovery, launcher smoke tests | Manifest, script & Git Bash contract tests (live CLI not installed on test host) |
 
-Claude Code checks `Bash`/`PowerShell` and the new content of `Write`/`Edit`/legacy `MultiEdit`. Codex checks `Bash` and added lines in native `apply_patch` calls.
+### Client hook contract differences
+
+Do not assume Claude Code and Codex behave identically:
+
+- **PreToolUse blocking contract:** Claude Code (`hooks/hooks.json`) intercepts `Bash|PowerShell` and `Write|Edit|MultiEdit` and blocks on **exit code `2`** with diagnostics on `stderr`. Codex (`hooks/codex.json`) intercepts `^(Bash|apply_patch)$` and blocks on **exit code `0`** with JSON `hookSpecificOutput.permissionDecision: "deny"`.
+- **PostToolUse context injection & exit status:** Both clients accept `hookSpecificOutput.additionalContext` on `stdout` (`exit 0`), though tool payload shapes differ significantly. Claude Code / structured JSON hosts provide numeric exit codes (`tool_response.exitCode` / `exit_code`). In real Codex CLI `0.173.0-alpha.4.1`, `PostToolUse` for `Bash` passes `tool_response` as a raw stdout/stderr string with no numeric exit code field; `llmkit` therefore falls back to strict runner-summary verification (`exitSource: "runner-summary-heuristic"`, requiring an unmasked/unchained/unpiped test runner command, at least 1 passing test, 0 failures, and no shell/runner errors) and rejects empty, ambiguous, or zero-test outputs.
+- **Stop (Completion Guard):** Both clients support lifecycle `Stop` hooks (without a tool matcher) using `{ "decision": "block", "reason": "..." }` to request continued work and `stop_hook_active` to indicate re-entry, while `llmkit` also enforces persistent per-fingerprint (`2`) and global (`5`) stop-block caps inside `.llmkit/diff-session.json`.
+- **Version diagnostics:** Run `npm run diff -- compat` (or `llmkit-diff compat --json`) to check Node.js (`>= 20.0.0`), Git (`>= 2.20.0`), Codex CLI (`>= 0.167.0`), and Claude Code CLI (`>= 1.0.0`) with explicit `INCOMPATIBLE_*` diagnostics when an older runtime is detected.
+- **Backwards compatibility:** When `.llmkit/diff-guard.json` is absent or `"enabled": false` (with no active session), `PostToolUse` and `Stop` hooks are silent no-ops and `v0.2.0` behavior is preserved.
 
 ## Install behavior
 
-- Run setup from the toolkit directory with an explicit existing `--project`, `--target agents|codex|claude|both`, and optionally `--profile core|full`. `agents` installs portable Agent Skills under `.agents/skills/`; `core` is eight skills only; `full` is the default. Doctor uses the same selection. When linked via npm, `llmkit-setup`, `llmkit-doctor` and `llmkit-checkpoint` expose the same local CLIs.
+- Run setup from the toolkit directory with an explicit existing `--project`, `--target agents|codex|claude|both`, and optionally `--profile core|full`. `agents` installs portable Agent Skills under `.agents/skills/`; `core` is eight skills only; `full` is the default. Doctor uses the same selection. When linked via npm, `llmkit-setup`, `llmkit-doctor`, `llmkit-checkpoint` and `llmkit-diff` expose the same local CLIs.
 - `--dry-run` lists each create or eligible update without writing. Files already present and equivalent to this checkout are preserved. An existing matching file is not silently claimed by the installer.
 - Explicit `--update` permits replacing previously written files recorded in `.llmkit/install.json` (tolerating LF/CRLF-only line-ending conversions on Markdown). `outdated` means eligible; `conflict` means modified or unmanaged. Any conflict, including redirected destinations, aborts the plan.
 - Project settings, existing `AGENTS.md`/`CLAUDE.md`, global directories and hooks are not changed by setup. Templates stay available in this checkout for deliberate adaptation.

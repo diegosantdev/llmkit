@@ -1,7 +1,7 @@
 name: validate
 on:
   push:
-    branches: [main]
+    branches: [main, 'validate/**']
   pull_request:
 permissions:
   contents: read

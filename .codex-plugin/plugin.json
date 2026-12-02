@@ -1,7 +1,7 @@
 {
   "name": "llmkit",
-  "version": "0.2.0",
-  "description": "Focused coding workflows, recoverable checkpoints and optional local guardrails.",
+  "version": "0.3.0",
+  "description": "Focused coding workflows, recoverable checkpoints, Diff Guard and optional local guardrails.",
   "skills": "./skills/",
   "hooks": "./hooks/codex.json"
 }

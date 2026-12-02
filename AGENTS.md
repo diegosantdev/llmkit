@@ -12,13 +12,14 @@ Instructions for agents working **on this repository** (not the ones the toolkit
 - `npm run evals -- list`: list behavior rubrics; scoring requires observations of real agent sessions.
 - `npm run benchmark -- prepare <new-disposable-directory>`: create matched comparison fixtures; keep the starting digest. See `evals/benchmark.md` for judging and limits.
 - `npm run checkpoint -- --help`: create, verify or recover explicit file snapshots in new directories.
+- `npm run diff -- --help`: initialize, start, inspect, report, approve or check compatibility for Diff Guard sessions.
 - `npm run hook-check -- --project`: exercise the generated Codex project-hook launcher without activating it.
 
 ## Layout
 
 - `skills/<name>/SKILL.md`: one skill per folder, name equals folder name.
 - `agents/`, `commands/`: Claude Code agents and slash commands.
-- `hooks/hooks.json` and `scripts/hooks/`: safety hooks and their code.
+- `hooks/hooks.json`, `hooks/codex.json`, `scripts/hooks/` and `scripts/diff-guard/`: safety hooks, Diff Guard engine and their code.
 - `templates/`: files users copy into their projects.
 - `docs/`, `evals/`: gap analysis and behavior scenarios.
 

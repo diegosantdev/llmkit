@@ -1,15 +1,16 @@
 {
   "name": "llmkit",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Lean, tested AI-coding toolkit",
+  "description": "Lean, tested AI-coding toolkit with Diff Guard, checkpoints and safety hooks",
   "license": "MIT",
   "type": "module",
   "engines": { "node": ">=20" },
   "bin": {
     "llmkit-setup": "scripts/setup.mjs",
     "llmkit-doctor": "scripts/doctor.mjs",
-    "llmkit-checkpoint": "scripts/checkpoint.mjs"
+    "llmkit-checkpoint": "scripts/checkpoint.mjs",
+    "llmkit-diff": "scripts/diff-guard.mjs"
   },
   "scripts": {
     "validate": "node scripts/validate.mjs",
@@ -20,6 +21,7 @@
     "evals": "node scripts/evaluate.mjs",
     "benchmark": "node scripts/benchmark.mjs",
     "hook-check": "node scripts/hook-check.mjs",
-    "checkpoint": "node scripts/checkpoint.mjs"
+    "checkpoint": "node scripts/checkpoint.mjs",
+    "diff": "node scripts/diff-guard.mjs"
   }
 }
