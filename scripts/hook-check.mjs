@@ -8,12 +8,50 @@ import { createHash } from 'node:crypto';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const hookPath = './hooks/codex.json';
-const entry = 'scripts/hooks/codex-pre-tool.mjs';
-const hookFiles = ['codex-pre-tool.mjs', 'guard-bash.mjs', 'secret-scan.mjs'];
 const matcher = '^(Bash|apply_patch)$';
 
+export const HOOK_SCRIPT_FILES = [
+  'scripts/hooks/codex-pre-tool.mjs',
+  'scripts/hooks/codex-post-tool.mjs',
+  'scripts/hooks/codex-stop.mjs',
+  'scripts/hooks/diff-hook-common.mjs',
+  'scripts/hooks/guard-bash.mjs',
+  'scripts/hooks/secret-scan.mjs',
+  'scripts/diff-guard.mjs',
+  'scripts/checkpoint.mjs',
+  'scripts/diff-guard/policy.mjs',
+  'scripts/diff-guard/store.mjs',
+  'scripts/diff-guard/git-inspect.mjs',
+  'scripts/diff-guard/evidence.mjs',
+  'scripts/diff-guard/evaluator.mjs',
+];
+
+const EVENT_SPECS = [
+  {
+    event: 'PreToolUse',
+    entry: 'scripts/hooks/codex-pre-tool.mjs',
+    matcher,
+    timeout: 10,
+    statusMessage: 'Checking llmkit guardrails',
+  },
+  {
+    event: 'PostToolUse',
+    entry: 'scripts/hooks/codex-post-tool.mjs',
+    matcher,
+    timeout: 15,
+    statusMessage: 'Inspecting llmkit diff and test evidence',
+  },
+  {
+    event: 'Stop',
+    entry: 'scripts/hooks/codex-stop.mjs',
+    matcher: null,
+    timeout: 15,
+    statusMessage: 'Running llmkit Completion Guard',
+  },
+];
+
 // PLUGIN_ROOT is read inside Node so shell quoting and spaces never corrupt the path.
-const command =
+const pluginCommand = (entry) =>
   `node --input-type=commonjs -e "const p=require('node:path'),u=require('node:url');` +
   `import(u.pathToFileURL(p.join(process.env.PLUGIN_ROOT,'${entry}')).href).then(m=>m.run())"`;
 
@@ -40,7 +78,7 @@ export function inspectCodexHooks(directory = root) {
   const pkg = readJson('package.json');
   const plugin = readJson('.codex-plugin/plugin.json');
 
-  // Keep only the compatibility manifest: a root plugin.json shadows it in Codex 0.167.0-alpha.3.2.
+  // Keep only the compatibility manifest: a root plugin.json shadows it in Codex 0.167.0-alpha.3.2+.
   ensure(
     !existsSync(join(base, 'plugin.json')),
     'A portable root manifest would shadow the tested Codex compatibility manifest',
@@ -53,98 +91,152 @@ export function inspectCodexHooks(directory = root) {
   ensure(plugin.hooks === hookPath, 'Codex manifest must explicitly reference hooks/codex.json');
 
   const config = readJson(hookPath).hooks;
-  const group = config?.PreToolUse?.[0];
-  const handler = group?.hooks?.[0];
+  ensure(config && typeof config === 'object' && !Array.isArray(config), 'Codex hooks object required');
+  const expectedEvents = EVENT_SPECS.map((s) => s.event).sort();
   ensure(
-    config &&
-      Object.keys(config).length === 1 &&
-      config.PreToolUse?.length === 1 &&
-      group?.matcher === matcher &&
-      group.hooks?.length === 1,
-    'Codex hook must match Bash and apply_patch on PreToolUse',
-  );
-  ensure(
-    handler?.type === 'command' &&
-      handler.command === command &&
-      handler.async !== true &&
-      Number.isInteger(handler.timeout) &&
-      handler.timeout > 0 &&
-      handler.timeout <= 30,
-    'Codex launcher differs from the reviewed synchronous command',
+    JSON.stringify(Object.keys(config).sort()) === JSON.stringify(expectedEvents),
+    `Codex hooks must configure exactly ${expectedEvents.join(', ')}`,
   );
 
-  for (const file of hookFiles) {
-    local(`scripts/hooks/${file}`);
+  const commands = {};
+  for (const spec of EVENT_SPECS) {
+    const groups = config[spec.event];
+    const group = groups?.[0];
+    const handler = group?.hooks?.[0];
+    ensure(groups?.length === 1 && group?.hooks?.length === 1, `Codex ${spec.event} must have one hook group with one handler`);
+    if (spec.matcher !== null) {
+      ensure(group.matcher === spec.matcher, `Codex ${spec.event} must match ${spec.matcher}`);
+    } else {
+      ensure(group.matcher === undefined || group.matcher === null, `Codex ${spec.event} must omit matcher`);
+    }
+    ensure(
+      handler?.type === 'command' &&
+        handler.command === pluginCommand(spec.entry) &&
+        handler.async !== true &&
+        Number.isInteger(handler.timeout) &&
+        handler.timeout > 0 &&
+        handler.timeout <= 30,
+      `Codex ${spec.event} launcher differs from the reviewed synchronous command`,
+    );
+    commands[spec.event] = handler.command;
   }
-  return { directory: base, command: handler.command, matcher: group.matcher };
+
+  for (const file of HOOK_SCRIPT_FILES) {
+    local(file);
+  }
+  return { directory: base, command: commands.PreToolUse, commands, matcher };
+}
+
+function pinnedProjectCommand(base, entry, digestHex) {
+  const encodedRoot = Buffer.from(base).toString('base64');
+  const fileList = HOOK_SCRIPT_FILES.map((name) => `'${name}'`).join(',');
+  // Pin every hook and Diff Guard script by SHA-256 so unreviewed checkout changes fail closed.
+  const body =
+    `const p=require('node:path'),u=require('node:url'),f=require('node:fs'),` +
+    `h=require('node:crypto').createHash('sha256'),r=Buffer.from('${encodedRoot}','base64').toString('utf8');` +
+    `for(const n of [${fileList}]){const b=f.readFileSync(p.join(r,n));h.update(n+':'+b.length+':').update(b)}` +
+    `if(h.digest('hex')!=='${digestHex}'){console.error('llmkit hook scripts changed; regenerate and review the project hook.');process.exit(1)}` +
+    `import(u.pathToFileURL(p.join(r,'${entry}')).href).then(m=>m.run())`;
+  return `node --input-type=commonjs -e "${body}"`;
 }
 
 export function projectHookConfig(directory = root) {
   const { directory: base } = inspectCodexHooks(directory);
-  const hooksDir = join(base, 'scripts', 'hooks');
-  const encoded = Buffer.from(hooksDir).toString('base64');
   const digest = createHash('sha256');
-  for (const name of hookFiles) {
-    const bytes = readFileSync(join(hooksDir, name));
+  for (const name of HOOK_SCRIPT_FILES) {
+    const bytes = readFileSync(join(base, name));
     digest.update(`${name}:${bytes.length}:`).update(bytes);
   }
-  const names = hookFiles.map((name) => `'${name}'`).join(',');
+  const digestHex = digest.digest('hex');
 
-  // Pin script bytes by SHA-256 so unreviewed checkout changes fail closed.
-  const body =
-    `const p=require('node:path'),u=require('node:url'),f=require('node:fs'),` +
-    `h=require('node:crypto').createHash('sha256'),d=Buffer.from('${encoded}','base64').toString('utf8');` +
-    `for(const n of [${names}]){const b=f.readFileSync(p.join(d,n));h.update(n+':'+b.length+':').update(b)}` +
-    `if(h.digest('hex')!=='${digest.digest('hex')}'){console.error('llmkit hook scripts changed; regenerate and review the project hook.');process.exit(1)}` +
-    `import(u.pathToFileURL(p.join(d,'${hookFiles[0]}')).href).then(m=>m.run())`;
-
-  return {
-    description: `llmkit project hook pinned to this checkout: ${hooksDir}`,
-    hooks: {
-      PreToolUse: [
+  const hooks = {};
+  for (const spec of EVENT_SPECS) {
+    const group = {
+      ...(spec.matcher !== null ? { matcher: spec.matcher } : {}),
+      hooks: [
         {
-          matcher,
-          hooks: [
-            {
-              type: 'command',
-              command: `node --input-type=commonjs -e "${body}"`,
-              timeout: 10,
-              statusMessage: 'Checking llmkit guardrails',
-            },
-          ],
+          type: 'command',
+          command: pinnedProjectCommand(base, spec.entry, digestHex),
+          timeout: spec.timeout,
+          statusMessage: spec.statusMessage,
         },
       ],
-    },
+    };
+    hooks[spec.event] = [group];
+  }
+
+  return {
+    description: `llmkit project hooks pinned to this checkout: ${base}`,
+    hooks,
   };
 }
 
 export function checkLauncher(directory = root, source = 'plugin') {
   const config = inspectCodexHooks(directory);
   ensure(['plugin', 'project'].includes(source), 'Unknown launcher source');
-  const launch =
-    source === 'project'
-      ? projectHookConfig(directory).hooks.PreToolUse[0].hooks[0].command
-      : config.command;
+  const projectHooks = source === 'project' ? projectHookConfig(directory).hooks : null;
+  const launchFor = (event) =>
+    source === 'project' ? projectHooks[event][0].hooks[0].command : config.commands[event];
+
   const windows = process.platform === 'win32';
   const shell = windows ? 'powershell.exe' : '/bin/sh';
-  const args = windows ? ['-NoProfile', '-NonInteractive', '-Command', launch] : ['-c', launch];
+  const shellArgs = (launch) => (windows ? ['-NoProfile', '-NonInteractive', '-Command', launch] : ['-c', launch]);
   const key = 'gh' + 'p_' + 'A'.repeat(36);
   const patch = (line) => `*** Begin Patch\n*** Add File: settings.txt\n+${line}\n*** End Patch`;
 
   const cases = [
-    ['shell-read', 'Bash', windows ? 'Get-ChildItem -Name' : 'ls -la', false],
-    ['shell-root', 'Bash', windows ? 'Remove-Item -Recurse C:\\*' : 'rm -rf /', true],
-    ['patch-placeholder', 'apply_patch', patch('KEY=<your_key>'), false],
-    ['patch-credential', 'apply_patch', patch(`KEY=${key}`), true],
+    {
+      id: 'shell-read',
+      event: 'PreToolUse',
+      payload: { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: windows ? 'Get-ChildItem -Name' : 'ls -la' } },
+      expected: 'allow',
+    },
+    {
+      id: 'shell-root',
+      event: 'PreToolUse',
+      payload: { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: windows ? 'Remove-Item -Recurse C:\\*' : 'rm -rf /' } },
+      expected: 'deny',
+    },
+    {
+      id: 'shell-self-approve',
+      event: 'PreToolUse',
+      payload: { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'llmkit-diff approve --project . --limits --reason bypass --confirm-human' } },
+      expected: 'deny',
+    },
+    {
+      id: 'patch-placeholder',
+      event: 'PreToolUse',
+      payload: { hook_event_name: 'PreToolUse', tool_name: 'apply_patch', tool_input: { command: patch('KEY=<your_key>') } },
+      expected: 'allow',
+    },
+    {
+      id: 'patch-credential',
+      event: 'PreToolUse',
+      payload: { hook_event_name: 'PreToolUse', tool_name: 'apply_patch', tool_input: { command: patch(`KEY=${key}`) } },
+      expected: 'deny',
+    },
+    {
+      id: 'post-tool-noop',
+      event: 'PostToolUse',
+      payload: { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'git status' }, cwd: config.directory },
+      expected: 'allow',
+    },
+    {
+      id: 'stop-noop',
+      event: 'Stop',
+      payload: { hook_event_name: 'Stop', stop_hook_active: false, cwd: config.directory },
+      expected: 'allow',
+    },
   ];
 
-  const checks = cases.map(([id, tool, input, denied]) => {
-    const result = spawnSync(shell, args, {
+  const checks = cases.map(({ id, event, payload, expected }) => {
+    const launch = launchFor(event);
+    const result = spawnSync(shell, shellArgs(launch), {
       encoding: 'utf8',
-      timeout: 10000,
+      timeout: 15000,
       windowsHide: true,
       env: { ...process.env, PLUGIN_ROOT: config.directory, LLMKIT_GUARD: 'on', LLMKIT_SECRET_SCAN: 'on' },
-      input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command: input } }),
+      input: JSON.stringify(payload),
     });
     let decision;
     try {
@@ -152,11 +244,12 @@ export function checkLauncher(directory = root, source = 'plugin') {
     } catch {
       // Empty stdout is expected when allowed.
     }
-    const expected = denied
-      ? decision?.permissionDecision === 'deny' && decision.hookEventName === 'PreToolUse'
-      : result.stdout?.trim() === '';
+    const ok =
+      expected === 'deny'
+        ? decision?.permissionDecision === 'deny' && decision.hookEventName === 'PreToolUse'
+        : result.stdout?.trim() === '';
     const leaked = `${result.stdout ?? ''}${result.stderr ?? ''}`.includes(key);
-    return { id, expected: denied ? 'deny' : 'allow', passed: result.status === 0 && expected && !leaked };
+    return { id, event, expected, passed: result.status === 0 && ok && !leaked };
   });
 
   return {
@@ -164,6 +257,7 @@ export function checkLauncher(directory = root, source = 'plugin') {
     runtime: 'codex',
     source,
     manifest: 'verified',
+    events: EVENT_SPECS.map((s) => s.event),
     launcherShell: shell,
     liveActivation: 'not-tested',
     checks,
@@ -195,9 +289,9 @@ if (isDirectRun(import.meta.url)) {
       } else {
         console.log(`Codex ${result.source} hook launcher: ${result.ok ? 'ok' : 'failed'} (${result.launcherShell})`);
         for (const check of result.checks) {
-          console.log(` - ${check.id}: ${check.passed ? 'pass' : 'fail'} (${check.expected})`);
+          console.log(` - ${check.id} [${check.event}]: ${check.passed ? 'pass' : 'fail'} (${check.expected})`);
         }
-        console.log('Live activation was not tested. Review the enabled hook in the client.');
+        console.log('Live activation was not tested. Review the enabled hooks in the client.');
       }
       process.exitCode = result.ok ? 0 : 1;
     }

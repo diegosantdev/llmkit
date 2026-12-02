@@ -347,9 +347,16 @@ export function validateToolkit(inputRoot = defaultRoot) {
           fail(`hooks.json: ${event} must contain hook groups`);
           continue;
         }
+        const matcherRequired = new Set(['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest']);
         for (const group of groups) {
-          if (!group || typeof group !== 'object' || typeof group.matcher !== 'string' || !group.matcher) {
+          if (!group || typeof group !== 'object') {
+            fail(`hooks.json: ${event} requires a hook group object`);
+            continue;
+          }
+          if (matcherRequired.has(event) && (typeof group.matcher !== 'string' || !group.matcher)) {
             fail(`hooks.json: ${event} requires a matcher`);
+          } else if (group.matcher !== undefined && (typeof group.matcher !== 'string' || !group.matcher)) {
+            fail(`hooks.json: ${event} matcher must be a nonempty string when provided`);
           }
           if (!Array.isArray(group?.hooks) || !group.hooks.length) {
             fail(`hooks.json: ${event} requires hooks`);
@@ -364,7 +371,7 @@ export function validateToolkit(inputRoot = defaultRoot) {
             if (!match || !within(root, resolve(root, match[1])) || !regular(resolve(root, match[1]))) {
               fail('hooks.json: command must run one existing local Node script using ${CLAUDE_PLUGIN_ROOT}');
             }
-            if (hook.async === true && event === 'PreToolUse') {
+            if (hook.async === true && (event === 'PreToolUse' || event === 'Stop')) {
               fail('hooks.json: safety gates must not run asynchronously');
             }
             if (hook.timeout !== undefined && (!Number.isInteger(hook.timeout) || hook.timeout <= 0)) {
