@@ -405,6 +405,18 @@ function run(config) {
   return { ...report, output };
 }
 
+export function createCheckpoint({ project, snapshot, files, dryRun = false }) {
+  return run({ operation: 'create', project, snapshot, files, dryRun });
+}
+
+export function verifyCheckpoint({ snapshot }) {
+  return run({ operation: 'verify', snapshot });
+}
+
+export function recoverCheckpoint({ snapshot, output }) {
+  return run({ operation: 'recover', snapshot, output });
+}
+
 function main(args) {
   try {
     const config = options(args);
