@@ -11,7 +11,7 @@ The installer copies files and `doctor` checks installed file integrity against 
 | Workflow commands | Invoke skills directly | `.claude/commands/llmkit/` in full | Invoke skills directly | Plugin `commands/` |
 | Safety hooks (`PreToolUse`) | Separate opt-in `.codex/hooks.json` | Not configured | `hooks/codex.json`, separate trust review | `hooks/hooks.json` |
 | Diff Guard (`PostToolUse` + `Stop`) | Separate opt-in `.codex/hooks.json` + `.llmkit/diff-guard.json` | CLI (`llmkit-diff`) only; no auto hooks | `hooks/codex.json` + `.llmkit/diff-guard.json` | `hooks/hooks.json` + `.llmkit/diff-guard.json` |
-| Evidence | Files tested; project hook discovery tested separately | Files tested | Local install, 3-event discovery, launcher smoke tests | Manifest, script & Git Bash contract tests (live CLI not installed on test host) |
+| Evidence | Files tested; project hook discovery & live E2E tested | Files tested | Local install, 3-event discovery, launcher smoke tests | Manifest, script & Git Bash contract tests |
 
 ### Client hook contract differences
 
