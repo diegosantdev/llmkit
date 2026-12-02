@@ -13,6 +13,8 @@ export const RULES = [
   { id: 'disk-overwrite', why: 'writing directly to a disk device or formatting a filesystem' },
   { id: 'chmod-777-root', why: 'recursive world-writable permissions on the filesystem root' },
   { id: 'fork-bomb', why: 'fork bomb' },
+  { id: 'diff-guard-self-approve', why: 'agent self-approval of Diff Guard exceptions via shell' },
+  { id: 'diff-guard-tamper', why: 'direct shell modification or deletion of Diff Guard policy/state files' },
 ];
 
 const hit = (id) => RULES.find((rule) => rule.id === id);
@@ -394,6 +396,80 @@ function forcePush(args) {
   return refs.some((a) => /^(?:\+)?(?:[^:]*:)?(?:refs\/heads\/)?(?:main|master)$/.test(a));
 }
 
+const DIFF_GUARD_STATE_RE =
+  /(?:^|[\\/\s"'=(,])\.llmkit(?:[\\/][^\s"'`;|&>)]*|$|[\s"'`;|&>),])/i;
+const SHELL_WRITE_CMD_RE =
+  /^(?:rm|remove-item|ri|del|erase|rd|rmdir|mv|move-item|cp|copy-item|dd|ln|install|new-item|ni|truncate|tee|touch|chmod|chown|set-content|sc|add-content|ac|out-file|clear-content|clc|rename-item|rni|sed|perl|python|python3|py|node|ruby|powershell|pwsh)$/i;
+const DIFF_GUARD_MUTATING_SUBCMDS = new Set(['init', 'start', 'stop']);
+const DIFF_GUARD_READONLY_SUBCMDS = new Set(['status', 'check', 'report', 'compat', '--help', '-h']);
+
+function diffGuardCliSubcommand(cmd, args) {
+  const tokens = [cmd, ...args].map((w) => cmdName(w));
+  const invokesDiffGuard =
+    cmd === 'llmkit-diff' ||
+    ((cmd === 'npx' || cmd === 'pnpx' || cmd === 'bunx') && tokens.includes('llmkit-diff')) ||
+    ((cmd === 'npm' || cmd === 'pnpm' || cmd === 'yarn' || cmd === 'bun') && args.some((a) => a === 'diff')) ||
+    (cmd === 'node' && args.some((a) => /(?:^|[\\/])diff-guard\.mjs$/i.test(a)));
+  if (!invokesDiffGuard) {
+    return null;
+  }
+  if (args.includes('approve')) {
+    return 'approve';
+  }
+  for (const a of args) {
+    if (DIFF_GUARD_MUTATING_SUBCMDS.has(a)) {
+      return a;
+    }
+  }
+  for (const a of args) {
+    if (DIFF_GUARD_READONLY_SUBCMDS.has(a)) {
+      return a;
+    }
+  }
+  return 'unknown';
+}
+
+function isDiffGuardSelfApprove(cmd, args) {
+  if (diffGuardCliSubcommand(cmd, args) === 'approve') {
+    return true;
+  }
+  const rawJoined = [cmd, ...args].join(' ');
+  return /\b(?:llmkit-diff|diff-guard\.mjs)\b[^\n]*\bapprove\b/i.test(rawJoined);
+}
+
+function isDiffGuardTamper(command, cmd, args) {
+  const cliSub = diffGuardCliSubcommand(cmd, args);
+  if (cliSub && DIFF_GUARD_MUTATING_SUBCMDS.has(cliSub)) {
+    return true;
+  }
+  const rawJoined = [cmd, ...args].join(' ');
+  if (/\b(?:llmkit-diff|diff-guard\.mjs)\b[^\n]*\b(?:init|start|stop)\b/i.test(rawJoined)) {
+    return true;
+  }
+  if (!DIFF_GUARD_STATE_RE.test(command) && !args.some((a) => DIFF_GUARD_STATE_RE.test(a))) {
+    return false;
+  }
+  // Redirection into .llmkit control/state paths (e.g., > .llmkit/diff-guard.json)
+  if (/>\s*["']?[^"'\s]*\.llmkit(?:[\\/]|$|\s)/i.test(command)) {
+    return true;
+  }
+  // Git destructive operations targeting .llmkit state files
+  if (cmd === 'git' && args.some((a) => /^(?:checkout|restore|clean|rm|reset)$/i.test(a))) {
+    return true;
+  }
+  // Mutating commands targeting .llmkit files or directory (read-only commands like cat/Get-Content/ls stay allowed).
+  if (SHELL_WRITE_CMD_RE.test(cmd)) {
+    if (cliSub && DIFF_GUARD_READONLY_SUBCMDS.has(cliSub)) {
+      return false;
+    }
+    if (cmd === 'sed' && !args.some((a) => /^-.*i/.test(a) || a === '--in-place')) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 function inspect(command, depth, dialect) {
   if (typeof command !== 'string' || depth > 4) {
     return null;
@@ -487,6 +563,14 @@ function inspect(command, depth, dialect) {
       args.some((a) => a.startsWith('/') && dangerousTarget(a))
     ) {
       return hit('chmod-777-root');
+    }
+
+    if (isDiffGuardSelfApprove(cmd, args)) {
+      return hit('diff-guard-self-approve');
+    }
+
+    if (isDiffGuardTamper(command, cmd, args)) {
+      return hit('diff-guard-tamper');
     }
 
     if (shell.test(cmd) || powershell.test(cmd) || cmd === 'cmd') {

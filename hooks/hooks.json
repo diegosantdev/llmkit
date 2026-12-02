@@ -1,5 +1,5 @@
 {
-  "description": "llmkit safety net: block catastrophic shell commands and credential writes",
+  "description": "llmkit safety net and Diff Guard: block catastrophic shell commands, credential writes, policy tampering, and unverified completion",
   "hooks": {
     "PreToolUse": [
       {
@@ -17,6 +17,31 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/secret-scan.mjs\""
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/diff-pre-tool.mjs\""
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|PowerShell|Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/diff-post-tool.mjs\""
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/diff-stop.mjs\""
           }
         ]
       }
