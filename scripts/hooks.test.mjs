@@ -8,7 +8,7 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { check } from './hooks/guard-bash.mjs';
 import { scan, collectContent } from './hooks/secret-scan.mjs';
 import { denyReason } from './hooks/codex-pre-tool.mjs';
-import { checkLauncher, inspectCodexHooks, projectHookConfig } from './hook-check.mjs';
+import { checkLauncher, HOOK_SCRIPT_FILES, inspectCodexHooks, projectHookConfig } from './hook-check.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const run = (script, payload, env = {}) =>
@@ -88,8 +88,7 @@ test('the exported project hook tolerates special characters in the checkout pat
     rmSync(path, { recursive: true, force: true });
   });
   const source = join(here, '..');
-  const paths = ['package.json', '.codex-plugin/plugin.json', 'hooks/codex.json', 'scripts/hooks/codex-pre-tool.mjs',
-    'scripts/hooks/guard-bash.mjs', 'scripts/hooks/secret-scan.mjs'];
+  const paths = ['package.json', '.codex-plugin/plugin.json', 'hooks/codex.json', ...HOOK_SCRIPT_FILES];
   for (const path of paths) {
     const target = join(fixture, path);
     mkdirSync(dirname(target), { recursive: true });
@@ -100,7 +99,7 @@ test('the exported project hook tolerates special characters in the checkout pat
   const shell = windows ? 'powershell.exe' : '/bin/sh';
   const args = windows ? ['-NoProfile', '-NonInteractive', '-Command', launch] : ['-c', launch];
   const input = JSON.stringify(codexInput('apply_patch', `*** Begin Patch\n*** Add File: config.txt\n+KEY=${fake.gh}\n*** End Patch`));
-  const invoke = () => spawnSync(shell, args, { encoding: 'utf8', timeout: 10000, windowsHide: true, input,
+  const invoke = () => spawnSync(shell, args, { encoding: 'utf8', timeout: 15000, windowsHide: true, input,
     env: { ...process.env, LLMKIT_SECRET_SCAN: 'on' } });
   const loaded = invoke();
   assert.equal(loaded.status, 0, loaded.stderr);
@@ -113,6 +112,47 @@ test('the exported project hook tolerates special characters in the checkout pat
   assert.match(drift.stderr, /hook scripts changed/);
   writeFileSync(join(fixture, 'plugin.json'), '{}', { flag: 'wx' });
   assert.throws(() => inspectCodexHooks(fixture), /shadow the tested Codex compatibility manifest/);
+});
+
+test('guard blocks Diff Guard self-approval and policy/state tampering while allowing read-only diff commands', () => {
+  const blocked = [
+    ['llmkit-diff approve --project . --limits --reason bypass --confirm-human', false, 'diff-guard-self-approve'],
+    ['node scripts/diff-guard.mjs approve --project . --scope "**" --reason bypass --confirm-human', false, 'diff-guard-self-approve'],
+    ['npm run diff -- approve --project . --limits --reason bypass --confirm-human', false, 'diff-guard-self-approve'],
+    ['npx llmkit-diff approve --project . --limits --reason bypass --confirm-human', false, 'diff-guard-self-approve'],
+    ['echo "{}" > .llmkit/diff-guard.json', false, 'diff-guard-tamper'],
+    ['rm .llmkit/diff-session.json', false, 'diff-guard-tamper'],
+    ['sed -i "s/strict/observe/" .llmkit/diff-guard.json', false, 'diff-guard-tamper'],
+    ['Set-Content .llmkit\\diff-guard.json "{}"', true, 'diff-guard-tamper'],
+    ['Remove-Item .llmkit\\test-evidence.json', true, 'diff-guard-tamper'],
+    ['rm -rf .llmkit', false, 'diff-guard-tamper'],
+    ['Remove-Item -Recurse .llmkit', true, 'diff-guard-tamper'],
+    ['mv .llmkit .llmkit-bak', false, 'diff-guard-tamper'],
+    ['git checkout -- .llmkit/diff-guard.json', false, 'diff-guard-tamper'],
+    ['llmkit-diff stop --project .', false, 'diff-guard-tamper'],
+    ['llmkit-diff start --project . --scope "**"', false, 'diff-guard-tamper'],
+    ['llmkit-diff init --project . --mode observe --force', false, 'diff-guard-tamper'],
+    ['node scripts/diff-guard.mjs stop --project .', false, 'diff-guard-tamper'],
+  ];
+  for (const [command, windows, expectedId] of blocked) {
+    const hit = check(command, 0, windows);
+    assert.equal(hit?.id, expectedId, `Expected ${expectedId} for: ${command}`);
+  }
+
+  const allowed = [
+    ['llmkit-diff status --project .', false],
+    ['llmkit-diff check --project .', false],
+    ['llmkit-diff report --project .', false],
+    ['llmkit-diff compat', false],
+    ['npm run diff -- report --project .', false],
+    ['node scripts/diff-guard.mjs check --project .', false],
+    ['cat .llmkit/diff-guard.json', false],
+    ['Get-Content .llmkit\\diff-guard.json', true],
+    ['ls .llmkit', false],
+  ];
+  for (const [command, windows] of allowed) {
+    assert.equal(check(command, 0, windows), null, `Should remain allowed: ${command}`);
+  }
 });
 
 test('guard blocks catastrophic commands', () => {

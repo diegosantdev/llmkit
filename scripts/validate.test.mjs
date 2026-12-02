@@ -93,15 +93,34 @@ test('empty JSON files never count as valid manifests, hook configuration or eva
 
 test('hook commands reject traversal, shell suffixes, missing scripts and asynchronous gates', (t) => {
   const f = fixture(t);
-  f.write('hooks/hooks.json', { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [
-    { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/../outside.mjs"' },
-    { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/example.mjs" && echo bypass' },
-    { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/missing.mjs"' },
-    { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/example.mjs"', async: true },
-  ] }] } });
+  f.write('hooks/hooks.json', { hooks: {
+    PreToolUse: [{ matcher: 'Bash', hooks: [
+      { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/../outside.mjs"' },
+      { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/example.mjs" && echo bypass' },
+      { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/missing.mjs"' },
+      { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/example.mjs"', async: true },
+    ] }],
+    Stop: [{ hooks: [
+      { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/example.mjs"', async: true },
+    ] }],
+  } });
   const errors = f.errors();
   assert.equal(errors.filter((error) => /one existing local Node script/.test(error)).length, 3);
-  assert.ok(errors.some((error) => /asynchronously/.test(error)));
+  assert.equal(errors.filter((error) => /asynchronously/.test(error)).length, 2);
+});
+
+test('Stop hooks validate cleanly without a tool matcher while PostToolUse still requires one', (t) => {
+  const f = fixture(t);
+  f.write('hooks/hooks.json', { hooks: {
+    PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/example.mjs"' }] }],
+    PostToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/example.mjs"' }] }],
+    Stop: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/example.mjs"' }] }],
+  } });
+  assert.deepEqual(f.errors(), []);
+  f.write('hooks/hooks.json', { hooks: {
+    PostToolUse: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/example.mjs"' }] }],
+  } });
+  assert.match(f.errors().join('\n'), /requires a matcher/);
 });
 
 test('invalid suite rubric and unknown skills are rejected', (t) => {
