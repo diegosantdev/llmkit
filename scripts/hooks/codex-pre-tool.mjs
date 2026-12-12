@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check } from './guard-bash.mjs';
 import { scan } from './secret-scan.mjs';
-import { evaluatePreWritePaths, extractPatchTargetPaths } from './diff-hook-common.mjs';
+import { evaluatePreShell, evaluatePreWritePaths, extractPatchTargetPaths } from './diff-hook-common.mjs';
 
 // Inspect only added lines so removing an existing secret in a patch stays allowed.
 export function addedPatchContent(command) {
@@ -37,7 +37,13 @@ export function denyReason(input, { windows = process.platform === 'win32', env 
   const command = input.tool_input?.command;
   if (input.tool_name === 'Bash' && env.LLMKIT_GUARD !== 'off') {
     const result = check(command, 0, windows);
-    return result ? `llmkit blocked a shell command (${result.id}): ${result.why}.` : null;
+    if (result) {
+      return `llmkit blocked a shell command (${result.id}): ${result.why}.`;
+    }
+  }
+  if (input.tool_name === 'Bash') {
+    const shell = evaluatePreShell(input, command, { env });
+    return shell.active && shell.decision === 'deny' ? `llmkit Task Guard blocked a shell command: ${shell.violations.map((v) => `[${v.code}] ${v.message}`).join(' | ')}` : null;
   }
   if (input.tool_name === 'apply_patch') {
     if (env.LLMKIT_SECRET_SCAN !== 'off') {

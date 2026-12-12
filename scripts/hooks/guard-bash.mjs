@@ -15,6 +15,8 @@ export const RULES = [
   { id: 'fork-bomb', why: 'fork bomb' },
   { id: 'diff-guard-self-approve', why: 'agent self-approval of Diff Guard exceptions via shell' },
   { id: 'diff-guard-tamper', why: 'direct shell modification or deletion of Diff Guard policy/state files' },
+  { id: 'task-guard-self-authorize', why: 'agent self-authorization of recovery application or scope expansion via llmkit-task' },
+  { id: 'task-guard-tamper', why: 'agent start, finish or abandon of an llmkit task (developer-owned task boundary)' },
 ];
 
 const hit = (id) => RULES.find((rule) => rule.id === id);
@@ -28,7 +30,7 @@ const decodeFlag = (arg) => arg === '--decode' || /^-[a-z]*[dD][a-z]*$/.test(arg
 const hasFromBase64 = (group) => group?.words.some((w) => /frombase64string/i.test(w)) ?? false;
 
 const cmdName = (word = '') =>
-  word.replaceAll('\\', '/').split('/').at(-1).replace(/\.exe$/i, '').toLowerCase();
+  word.replaceAll('\\', '/').split('/').at(-1).replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
 
 // Tokenize arguments while respecting quotes and escapes, without running expansions.
 function commands(source, dialect) {
@@ -459,7 +461,7 @@ function isDiffGuardTamper(command, cmd, args) {
   }
   // Mutating commands targeting .llmkit files or directory (read-only commands like cat/Get-Content/ls stay allowed).
   if (SHELL_WRITE_CMD_RE.test(cmd)) {
-    if (cliSub && DIFF_GUARD_READONLY_SUBCMDS.has(cliSub)) {
+    if ((cliSub && DIFF_GUARD_READONLY_SUBCMDS.has(cliSub)) || taskCliAction(cmd, args) === 'allowed') {
       return false;
     }
     if (cmd === 'sed' && !args.some((a) => /^-.*i/.test(a) || a === '--in-place')) {
@@ -468,6 +470,71 @@ function isDiffGuardTamper(command, cmd, args) {
     return true;
   }
   return false;
+}
+
+// llmkit-task: read-only inspection, previews (undo), verification and scope *requests* stay allowed.
+// Task boundaries (start/finish/abandon) and authorization steps (recovery apply, scope approve) are developer-only.
+const TASK_SUBCOMMANDS = new Set(['start', 'status', 'list', 'show', 'diff', 'review', 'verify', 'finish', 'abandon', 'report', 'undo', 'recovery', 'scope']);
+const TASK_VALUE_FLAGS = new Set([
+  '--project', '--state-dir', '--name', '--profile', '--scope', '--file', '--hunk', '--operation',
+  '--confirm', '--reason', '--command', '--only', '--select', '--path', '--max-files', '--max-lines',
+]);
+
+function taskCliAction(cmd, args) {
+  const tokens = [cmd, ...args].map((w) => cmdName(w));
+  const rawJoined = [cmd, ...args].join(' ');
+  const invokesTask =
+    cmd === 'llmkit-task' ||
+    ((cmd === 'npx' || cmd === 'pnpx' || cmd === 'bunx') && tokens.includes('llmkit-task')) ||
+    ((cmd === 'npm' || cmd === 'pnpm' || cmd === 'yarn' || cmd === 'bun') && args.includes('task')) ||
+    (cmd === 'node' && args.some((a) => /(?:^|[\\/])task\.mjs$/i.test(a)));
+
+  if (!invokesTask) {
+    // Also catch inline script evaluators trying to call task authorization/boundary internals directly.
+    if (/\b(?:applyRecoveryPlan|approveScopeExpansion)\b/.test(rawJoined)) {
+      return 'authorize';
+    }
+    if (/\b(?:llmkit-task(?:\.(?:cmd|bat|ps1|exe))?|task\.mjs)\b[^\n]*\b(?:recovery\b[^\n]*\bapply|scope\b[^\n]*\bapprove)\b/i.test(rawJoined)) {
+      return 'authorize';
+    }
+    if (/scripts[\\/]tasks[\\/](?:recovery|store)\.mjs/i.test(rawJoined) && /^(?:node|deno|bun|tsx)$/i.test(cmd)) {
+      return 'authorize';
+    }
+    if (/\b(?:startTask|finishTask)\b/.test(rawJoined) && /scripts[\\/]tasks[\\/]engine\.mjs/i.test(rawJoined)) {
+      return 'boundary';
+    }
+    return null;
+  }
+
+  // Extract true positional arguments by skipping value-bearing flags and wrapper prefixes.
+  const start =
+    cmd === 'llmkit-task'
+      ? 0
+      : args.findIndex((a) => /(?:^|[\\/])task(?:\.mjs)?$/i.test(a) || a === 'llmkit-task') + 1;
+  const positionals = [];
+  for (let i = start; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') {
+      continue;
+    }
+    if (TASK_VALUE_FLAGS.has(a)) {
+      i++; // Skip the flag's value so `--project foo` cannot shadow `apply` or `--project start` cannot false-positive.
+      continue;
+    }
+    if (a.startsWith('-')) {
+      continue;
+    }
+    positionals.push(a);
+  }
+  const sub = positionals.find((a) => TASK_SUBCOMMANDS.has(a)) ?? null;
+  const after = sub ? positionals.slice(positionals.indexOf(sub) + 1) : [];
+  if ((sub === 'recovery' && after.includes('apply')) || (sub === 'scope' && after.includes('approve'))) {
+    return 'authorize';
+  }
+  if (['start', 'finish', 'abandon'].includes(sub)) {
+    return 'boundary';
+  }
+  return 'allowed';
 }
 
 function inspect(command, depth, dialect) {
@@ -567,6 +634,14 @@ function inspect(command, depth, dialect) {
 
     if (isDiffGuardSelfApprove(cmd, args)) {
       return hit('diff-guard-self-approve');
+    }
+
+    const taskAction = taskCliAction(cmd, args);
+    if (taskAction === 'authorize') {
+      return hit('task-guard-self-authorize');
+    }
+    if (taskAction === 'boundary') {
+      return hit('task-guard-tamper');
     }
 
     if (isDiffGuardTamper(command, cmd, args)) {

@@ -24,6 +24,9 @@ export const HOOK_SCRIPT_FILES = [
   'scripts/diff-guard/git-inspect.mjs',
   'scripts/diff-guard/evidence.mjs',
   'scripts/diff-guard/evaluator.mjs',
+  'scripts/tasks/engine.mjs',
+  'scripts/tasks/store.mjs',
+  'scripts/tasks/textdiff.mjs',
 ];
 
 const EVENT_SPECS = [

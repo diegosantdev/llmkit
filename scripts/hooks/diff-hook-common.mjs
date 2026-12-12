@@ -1,10 +1,17 @@
 // Shared helpers for Claude Code and Codex Diff Guard hook adapters.
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { resolveExternalStateDir, resolveSecret } from '../diff-guard.mjs';
 import { checkPlannedPaths, evaluateProjectDiff, evaluateStopCompletion, loadActiveGuardContext } from '../diff-guard/evaluator.mjs';
 import { appendTestEvidence, classifyTestCommand, inspectTestOutput } from '../diff-guard/evidence.mjs';
-import { POLICY_FILE, SESSION_FILE, safeProjectRoot } from '../diff-guard/store.mjs';
+import { POLICY_FILE, SESSION_FILE, safeProjectRoot, withinDirectory } from '../diff-guard/store.mjs';
+import {
+  TASK_EVIDENCE_GAP_CODES,
+  evidenceSourceFromExitSource,
+  recordVerification,
+  taskPostToolUse,
+  taskPreToolUse,
+} from '../tasks/engine.mjs';
 
 export function readHookInput() {
   try {
@@ -146,6 +153,24 @@ export function extractToolExitCode(input) {
   return null;
 }
 
+// Resolve relative tool paths (e.g. Codex apply_patch from a subdirectory cwd) against input.cwd when inside root.
+function resolveRelativeToolPaths(root, input, paths) {
+  const rawCwd = input?.cwd;
+  if (!rawCwd || typeof rawCwd !== 'string' || !existsSync(rawCwd)) {
+    return paths;
+  }
+  let base;
+  try {
+    base = safeProjectRoot(resolve(rawCwd));
+  } catch {
+    return paths;
+  }
+  if (base === root || !withinDirectory(root, base)) {
+    return paths;
+  }
+  return paths.map((p) => (typeof p === 'string' && p.trim() && !isAbsolute(p.trim()) ? resolve(base, p.trim()) : p));
+}
+
 export function evaluatePostToolAction(input, { env = process.env } = {}) {
   if (env.LLMKIT_DIFF_GUARD === 'off') {
     return { active: false, context: null, report: null };
@@ -164,6 +189,25 @@ export function evaluatePostToolAction(input, { env = process.env } = {}) {
   const tool = input?.tool_name;
   const session = ctx.sessionState.valid ? ctx.sessionState.session : null;
   const customTestCmds = ctx.policy?.checks?.testCommands ?? [];
+  const hookEventId = hookEventIdOf(input);
+
+  // Task Guard attribution (no-op unless tasks.enabled and a task is active).
+  const taskNotes = [];
+  try {
+    let taskRes = null;
+    if (['Write', 'Edit', 'MultiEdit'].includes(tool)) {
+      const targetPaths = resolveRelativeToolPaths(root, input, extractWriteTargetPaths(input.tool_input));
+      taskRes = taskPostToolUse(root, { tool, paths: targetPaths, hookEventId }, { externalStateDir, secret, env });
+    } else if (tool === 'apply_patch') {
+      const targetPaths = resolveRelativeToolPaths(root, input, extractPatchTargetPaths(input?.tool_input?.command));
+      taskRes = taskPostToolUse(root, { tool, paths: targetPaths, hookEventId }, { externalStateDir, secret, env });
+    } else if (['Bash', 'PowerShell'].includes(tool) && typeof input?.tool_input?.command === 'string') {
+      taskRes = taskPostToolUse(root, { tool, command: input.tool_input.command, hookEventId }, { externalStateDir, secret, env });
+    }
+    taskNotes.push(...(taskRes?.notes ?? []));
+  } catch (error) {
+    taskNotes.push(`llmkit Task Guard could not record this operation (${error.message}).`);
+  }
 
   let recordedTest = null;
   let unverifiedExitNote = null;
@@ -209,11 +253,32 @@ export function evaluatePostToolAction(input, { env = process.env } = {}) {
           );
         }
       }
+      // Bind the same run to the active task's fingerprint, without upgrading heuristic evidence.
+      try {
+        recordVerification(
+          root,
+          {
+            category: 'test',
+            command: input.tool_input.command.trim(),
+            runner: classified.runner,
+            exitCode,
+            source: classified.masked && exitCode === null ? 'UNAVAILABLE' : evidenceSourceFromExitSource(exitCode === null ? 'unverified' : exitSource),
+            passed: exitCode === 0 && !classified.masked && !parsedOut.zeroTests,
+            masked: classified.masked,
+            maskingReasons: classified.maskingReasons,
+            zeroTests: Boolean(parsedOut.zeroTests),
+            outputSummary: outputText.trim().split(/\r?\n/).slice(-12).join('\n'),
+          },
+          { externalStateDir, secret, env },
+        );
+      } catch (error) {
+        taskNotes.push(`llmkit Task Guard could not record verification evidence (${error.message}).`);
+      }
     }
   }
 
   const report = evaluateProjectDiff(root, { externalStateDir, secret });
-  const parts = [];
+  const parts = [...taskNotes];
   if (unverifiedExitNote) {
     parts.push(unverifiedExitNote);
   }
@@ -226,7 +291,7 @@ export function evaluatePostToolAction(input, { env = process.env } = {}) {
     parts.push(`llmkit Diff Guard: ${report.reason}`);
   } else if (report.violations.length > 0 && report.mode !== 'observe') {
     // Filter out missing-test-evidence during mid-task edits so warnings stay focused on diff/scope/tamper issues until Stop.
-    const immediate = report.violations.filter((v) => v.code !== 'missing-test-evidence');
+    const immediate = report.violations.filter((v) => v.code !== 'missing-test-evidence' && !TASK_EVIDENCE_GAP_CODES.includes(v.code));
     if (immediate.length > 0) {
       const header = `llmkit Diff Guard (${report.mode}; ${report.status}): ${immediate.length} diff finding(s) detected:`;
       const details = immediate.slice(0, 5).map((v) => `- [${v.code}] ${v.path}: ${v.message}`);
@@ -252,7 +317,58 @@ export function evaluatePreWritePaths(input, paths, { env = process.env } = {}) 
   }
   const externalStateDir = resolveExternalStateDir(null, env);
   const secret = resolveSecret(env);
-  return checkPlannedPaths(root, paths, { externalStateDir, secret });
+  const resolvedPaths = resolveRelativeToolPaths(root, input, paths);
+  const pre = checkPlannedPaths(root, resolvedPaths, { externalStateDir, secret });
+  if (!pre.active || pre.decision === 'deny') {
+    return pre;
+  }
+  let task;
+  try {
+    task = taskPreToolUse(root, { tool: input?.tool_name ?? null, paths: resolvedPaths, hookEventId: hookEventIdOf(input) }, { externalStateDir, secret, env });
+  } catch (error) {
+    // Task state that cannot be verified fails closed, like Diff Guard state tampering.
+    task = {
+      active: true,
+      decision: 'deny',
+      violations: [{ code: 'task-state-error', severity: 'critical', path: '.llmkit', message: `Task Guard state error: ${error.message}`, blocking: true }],
+    };
+  }
+  return mergeDecisions(pre, task);
+}
+
+const DECISION_RANK = { allow: 0, warn: 1, deny: 2 };
+
+export function mergeDecisions(pre, task) {
+  if (!task?.active) {
+    return pre;
+  }
+  const decision = DECISION_RANK[task.decision] > DECISION_RANK[pre.decision] ? task.decision : pre.decision;
+  return { ...pre, active: true, decision, violations: [...pre.violations, ...(task.violations ?? [])], taskId: task.taskId ?? null, captured: task.captured ?? [] };
+}
+
+export function hookEventIdOf(input) {
+  const id = input?.tool_use_id ?? input?.toolUseId ?? input?.call_id ?? null;
+  return typeof id === 'string' && id.length > 0 && id.length <= 200 ? id : null;
+}
+
+// PreToolUse for shell commands: unknown-mutation policy for the active task.
+export function evaluatePreShell(input, command, { env = process.env } = {}) {
+  if (env.LLMKIT_DIFF_GUARD === 'off' || typeof command !== 'string') {
+    return { active: false, decision: 'allow', violations: [] };
+  }
+  const root = resolveHookProjectRoot(input, env);
+  if (!root) {
+    return { active: false, decision: 'allow', violations: [] };
+  }
+  try {
+    return taskPreToolUse(
+      root,
+      { tool: input?.tool_name ?? 'Bash', command, hookEventId: hookEventIdOf(input) },
+      { externalStateDir: resolveExternalStateDir(null, env), secret: resolveSecret(env), env },
+    );
+  } catch (error) {
+    return { active: true, decision: 'warn', violations: [{ code: 'task-state-error', severity: 'high', path: '.llmkit', message: `Task Guard state error: ${error.message}`, blocking: false }] };
+  }
 }
 
 export function evaluateStopHook(input, { env = process.env } = {}) {

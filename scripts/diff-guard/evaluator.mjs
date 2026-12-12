@@ -20,6 +20,7 @@ import {
 } from './policy.mjs';
 import { inspectSessionChanges } from './git-inspect.mjs';
 import { loadEvidence, summarizeEvidence } from './evidence.mjs';
+import { TASK_EVIDENCE_GAP_CODES, collectActiveTaskFindings, loadActiveTaskScope, updateTaskStopState } from '../tasks/engine.mjs';
 
 export function loadApprovals(projectRoot, { externalStateDir = null, secret = null } = {}) {
   const file = stateFilePath(projectRoot, APPROVALS_FILE, externalStateDir);
@@ -149,8 +150,20 @@ export function checkPlannedPaths(projectRoot, candidatePaths, { externalStateDi
     ? ctx.approvalsState.entries.filter((e) => !session?.sessionId || e.sessionId === session.sessionId)
     : [];
   const mode = session?.mode ?? ctx.policy.mode;
+  const taskScope = loadActiveTaskScope(projectRoot, { externalStateDir, secret });
+  const hasActiveTaskScope = Boolean(taskScope.active && !taskScope.integrityError);
   const scope = effectiveScope(ctx.policy, session, approvals);
   const violations = [];
+
+  if (taskScope.active && taskScope.integrityError) {
+    violations.push({
+      code: 'task-state-error',
+      severity: 'critical',
+      path: '.llmkit/tasks',
+      message: `Task Guard state failed integrity verification: ${taskScope.integrityError}`,
+      blocking: true,
+    });
+  }
 
   if (ctx.policyTampered || !ctx.sessionState.valid || !ctx.approvalsState.valid) {
     violations.push({
@@ -194,7 +207,7 @@ export function checkPlannedPaths(projectRoot, candidatePaths, { externalStateDi
         blocking: mode === 'strict',
       });
     }
-    if (ctx.policy.scope.enforce && scope.include.length > 0) {
+    if (!hasActiveTaskScope && ctx.policy.scope.enforce && scope.include.length > 0) {
       const inScope = matchesAnyGlob(rel, scope.include) && !matchesAnyGlob(rel, scope.exclude);
       if (!inScope && !isApprovedException(approvals, { code: 'out-of-scope', path: rel })) {
         violations.push({
@@ -235,9 +248,21 @@ export function evaluateProjectDiff(projectRoot, { externalStateDir = null, secr
   const approvals = ctx.approvalsState.valid
     ? ctx.approvalsState.entries.filter((e) => !session?.sessionId || e.sessionId === session.sessionId)
     : [];
-  const scope = effectiveScope(effectivePolicy, session, approvals);
+  const taskState = collectActiveTaskFindings(projectRoot, { externalStateDir, secret });
+  const hasActiveTask = Boolean(taskState.active && !taskState.integrityError);
+  const scope = hasActiveTask
+    ? {
+        include: [
+          ...new Set([
+            ...(taskState.task.scope?.include ?? []),
+            ...(taskState.task.approvals ?? []).flatMap((a) => a.paths ?? []),
+          ]),
+        ],
+        exclude: [...(taskState.task.scope?.exclude ?? [])],
+      }
+    : effectiveScope(effectivePolicy, session, approvals);
 
-  const inspection = inspectSessionChanges(projectRoot, session?.baseline ?? null);
+  const inspection = inspectSessionChanges(projectRoot, session?.baseline ?? (hasActiveTask ? taskState.fullBaseline : null));
   if (!inspection.isGitRepo) {
     return {
       status: 'NO_GIT',
@@ -309,7 +334,7 @@ export function evaluateProjectDiff(projectRoot, { externalStateDir = null, secr
     if (effectivePolicy.scope.enforce && scope.include.length > 0) {
       inScope = matchesAnyGlob(change.path, scope.include) && !matchesAnyGlob(change.path, scope.exclude);
       scopeStatus.push({ path: change.path, status: inScope ? 'In scope' : 'Out of scope', kind: change.kind });
-      if (!inScope) {
+      if (!inScope && !hasActiveTask) {
         pushViolation(
           'out-of-scope',
           'high',
@@ -384,29 +409,31 @@ export function evaluateProjectDiff(projectRoot, { externalStateDir = null, secr
     }
   }
 
-  if (inspection.summary.totalFiles > effectivePolicy.limits.maxChangedFiles) {
-    pushViolation(
-      'changed-files-limit',
-      'medium',
-      '.',
-      `Changed files (${inspection.summary.totalFiles}) exceed limit (${effectivePolicy.limits.maxChangedFiles}).`,
-    );
-  }
-  if (inspection.summary.deletedFiles > effectivePolicy.limits.maxDeletedFiles) {
-    pushViolation(
-      'deleted-file-limit',
-      'high',
-      '.',
-      `Deleted files (${inspection.summary.deletedFiles}) exceed limit (${effectivePolicy.limits.maxDeletedFiles}).`,
-    );
-  }
-  if (inspection.summary.changedLines > effectivePolicy.limits.maxChangedLines) {
-    pushViolation(
-      'changed-lines-limit',
-      'medium',
-      '.',
-      `Changed lines (${inspection.summary.changedLines}) exceed limit (${effectivePolicy.limits.maxChangedLines}).`,
-    );
+  if (!hasActiveTask) {
+    if (inspection.summary.totalFiles > effectivePolicy.limits.maxChangedFiles) {
+      pushViolation(
+        'changed-files-limit',
+        'medium',
+        '.',
+        `Changed files (${inspection.summary.totalFiles}) exceed limit (${effectivePolicy.limits.maxChangedFiles}).`,
+      );
+    }
+    if (inspection.summary.deletedFiles > effectivePolicy.limits.maxDeletedFiles) {
+      pushViolation(
+        'deleted-file-limit',
+        'high',
+        '.',
+        `Deleted files (${inspection.summary.deletedFiles}) exceed limit (${effectivePolicy.limits.maxDeletedFiles}).`,
+      );
+    }
+    if (inspection.summary.changedLines > effectivePolicy.limits.maxChangedLines) {
+      pushViolation(
+        'changed-lines-limit',
+        'medium',
+        '.',
+        `Changed lines (${inspection.summary.changedLines}) exceed limit (${effectivePolicy.limits.maxChangedLines}).`,
+      );
+    }
   }
 
   const testEvidence = summarizeEvidence(ctx.evidenceState, {
@@ -419,7 +446,7 @@ export function evaluateProjectDiff(projectRoot, { externalStateDir = null, secr
     pushViolation('evidence-tampered', 'critical', '.llmkit/test-evidence.json', testEvidence.error, {
       forceBlock: true,
     });
-  } else if (effectivePolicy.checks.requireTestEvidence && inspection.summary.hasCodeChanges) {
+  } else if (!hasActiveTask && effectivePolicy.checks.requireTestEvidence && inspection.summary.hasCodeChanges) {
     if (!testEvidence.freshForCurrentDiff) {
       const latestIsMasked = Boolean(testEvidence.latestRun?.masked);
       if (testEvidence.stale) {
@@ -449,6 +476,30 @@ export function evaluateProjectDiff(projectRoot, { externalStateDir = null, secr
     }
   }
 
+  // Task Guard findings flow through the same Completion Guard pipeline when enabled.
+  let taskSummary = null;
+  if (taskState.active && taskState.integrityError) {
+    pushViolation('task-state-tampered', 'critical', '.llmkit/tasks', `Task Guard state failed integrity verification: ${taskState.integrityError}`, { forceBlock: true });
+  } else if (hasActiveTask) {
+    for (const finding of taskState.evaluation.findings) {
+      if (finding.severity === 'low') {
+        violations.push({ ...finding, blocking: false, approved: false });
+      } else {
+        pushViolation(finding.code, finding.severity, finding.path, finding.message);
+      }
+    }
+    taskSummary = {
+      taskId: taskState.task.id,
+      name: taskState.task.name,
+      profile: taskState.task.profile,
+      completionStatus: taskState.evaluation.status,
+      coverage: taskState.delta.summary.coverage,
+      filesChanged: taskState.delta.summary.filesChanged,
+      fingerprint: taskState.delta.fingerprint,
+      stopState: taskState.task.stopState ?? { totalBlocks: 0, blocksByFingerprint: {} },
+    };
+  }
+
   const blockingCount = violations.filter((v) => v.blocking).length;
   let status = 'PASS';
   if (blockingCount > 0) {
@@ -473,6 +524,7 @@ export function evaluateProjectDiff(projectRoot, { externalStateDir = null, secr
     testEvidence,
     violations,
     checkpoint: session?.checkpoint ?? null,
+    task: taskSummary,
     stopState: session?.stopState ?? { totalBlocks: 0, blocksByFingerprint: {} },
     limits: {
       ...effectivePolicy.limits,
@@ -526,9 +578,12 @@ export function evaluateStopCompletion(
       const fp = report.diffFingerprint ?? 'unknown';
 
       const sessionState = loadSession(projectRoot, { externalStateDir, secret });
+      const useTaskCounters = !(sessionState.valid && sessionState.session) && Boolean(report.task);
       const prevStop = sessionState.valid && sessionState.session?.stopState
         ? sessionState.session.stopState
-        : { totalBlocks: 0, blocksByFingerprint: {} };
+        : useTaskCounters
+          ? report.task.stopState
+          : { totalBlocks: 0, blocksByFingerprint: {} };
 
       const fpCount = Number(prevStop.blocksByFingerprint?.[fp] ?? 0);
       const totalCount = Number(prevStop.totalBlocks ?? 0);
@@ -538,7 +593,7 @@ export function evaluateStopCompletion(
       const hitGlobalLimit = totalCount >= maxTotal;
       if (hitFingerprintLimit || hitGlobalLimit) {
         const onlyEvidenceGap = blocking.every((v) =>
-          ['missing-test-evidence', 'stale-test-evidence', 'masked-test-command'].includes(v.code),
+          ['missing-test-evidence', 'stale-test-evidence', 'masked-test-command', ...TASK_EVIDENCE_GAP_CODES].includes(v.code),
         );
         const terminalStatus = onlyEvidenceGap ? 'UNVERIFIED' : 'VIOLATIONS_PENDING';
         const limitMsg = hitGlobalLimit
@@ -570,6 +625,18 @@ export function evaluateStopCompletion(
         atomicWriteJson(
           stateFilePath(projectRoot, SESSION_FILE, externalStateDir),
           sealEnvelope('diff-session', updatedSession, { secret }),
+        );
+      } else if (useTaskCounters) {
+        // No Diff Guard session: keep anti-loop counters on the active task so caps still bound retries.
+        updateTaskStopState(
+          projectRoot,
+          report.task.taskId,
+          {
+            totalBlocks: totalCount + 1,
+            blocksByFingerprint: { ...(prevStop.blocksByFingerprint ?? {}), [fp]: fpCount + 1 },
+            lastBlockedAt: new Date().toISOString(),
+          },
+          { externalStateDir, secret },
         );
       }
 

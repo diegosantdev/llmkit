@@ -3,7 +3,7 @@
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { evaluatePreWritePaths, extractWriteTargetPaths, readHookInput } from './diff-hook-common.mjs';
+import { evaluatePreShell, evaluatePreWritePaths, extractWriteTargetPaths, readHookInput } from './diff-hook-common.mjs';
 
 export function run(inputOverride = null, env = process.env) {
   let input = inputOverride;
@@ -13,6 +13,20 @@ export function run(inputOverride = null, env = process.env) {
       return 0;
     }
     input = parsed.input;
+  }
+  if (['Bash', 'PowerShell'].includes(input?.tool_name)) {
+    // Task Guard unknown-mutation policy (no-op unless tasks.enabled and a task is active).
+    const shell = evaluatePreShell(input, input.tool_input?.command, { env });
+    if (!shell.active || shell.decision === 'allow') {
+      return 0;
+    }
+    const text = shell.violations.map((v) => `[${v.code}] ${v.message}`).join('\n');
+    if (shell.decision === 'deny') {
+      process.stderr.write(`llmkit Task Guard blocked shell command:\n${text}\n`);
+      return 2;
+    }
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `llmkit Task Guard warning:\n${text}` } }) + '\n');
+    return 0;
   }
   if (!['Write', 'Edit', 'MultiEdit'].includes(input?.tool_name)) {
     return 0;
