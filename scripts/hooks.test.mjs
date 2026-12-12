@@ -155,6 +155,50 @@ test('guard blocks Diff Guard self-approval and policy/state tampering while all
   }
 });
 
+test('guard blocks agent task boundaries and recovery/scope authorization while allowing task inspection and previews', () => {
+  const blocked = [
+    ['llmkit-task recovery apply plan-001 --confirm abcdef123456', false, 'task-guard-self-authorize'],
+    ['npx llmkit-task recovery apply plan-001 --confirm abcdef123456 --approve-deletions', false, 'task-guard-self-authorize'],
+    ['node scripts/task.mjs recovery apply plan-002 --confirm x', false, 'task-guard-self-authorize'],
+    ['npm run task -- scope approve scope-001 --confirm abcdef123456', false, 'task-guard-self-authorize'],
+    ['llmkit-task --project . scope approve scope-001 --confirm x', true, 'task-guard-self-authorize'],
+    ['llmkit-task recovery --project foo apply plan-001 --confirm abc123', false, 'task-guard-self-authorize'],
+    ['llmkit-task scope --project bar approve scope-001 --confirm abc123', false, 'task-guard-self-authorize'],
+    ['node -e "import(\'./scripts/tasks/recovery.mjs\').then(m => m.applyRecoveryPlan())"', false, 'task-guard-self-authorize'],
+    ['node -e "Object.values(await import(\'./scripts/tasks/recovery.mjs\'))"', false, 'task-guard-self-authorize'],
+    ['llmkit-task.cmd recovery apply plan-001 --confirm abc123', true, 'task-guard-self-authorize'],
+    ['& llmkit-task.ps1 recovery apply plan-001 --confirm abc123', true, 'task-guard-self-authorize'],
+    ['env -u CLAUDECODE llmkit-task recovery apply plan-001 --confirm abc123', false, 'task-guard-self-authorize'],
+    ['llmkit-task.cmd finish', true, 'task-guard-tamper'],
+    ['llmkit-task.ps1 start --name bypass', true, 'task-guard-tamper'],
+    ['llmkit-task start --name "widen scope" --scope "**"', false, 'task-guard-tamper'],
+    ['llmkit-task finish', false, 'task-guard-tamper'],
+    ['npm run task -- abandon --reason "skip verification"', false, 'task-guard-tamper'],
+    ['node .\\scripts\\task.mjs --project . finish', true, 'task-guard-tamper'],
+    ['rm -rf .llmkit/tasks', false, 'diff-guard-tamper'],
+    ['Remove-Item -Recurse .llmkit\\objects', true, 'diff-guard-tamper'],
+  ];
+  for (const [command, windows, expectedId] of blocked) {
+    assert.equal(check(command, 0, windows)?.id, expectedId, `Expected ${expectedId} for: ${command}`);
+  }
+  const allowed = [
+    ['llmkit-task status', false],
+    ['llmkit-task diff task-001 --stat', false],
+    ['llmkit-task review task-001 --select h1234567890a', false],
+    ['llmkit-task undo task-001 --outside-scope --dry-run', false],
+    ['llmkit-task recovery history task-001', false],
+    ['llmkit-task recovery show-plan plan-001', false],
+    ['llmkit-task verify', false],
+    ['npm run task -- report task-001 --json', false],
+    ['llmkit-task scope request --path "src/payments/**" --reason "needed for fix"', false],
+    ['llmkit-task --project start status', false],
+    ['node scripts/task.mjs list', true],
+  ];
+  for (const [command, windows] of allowed) {
+    assert.equal(check(command, 0, windows), null, `Should remain allowed: ${command}`);
+  }
+});
+
 test('guard blocks catastrophic commands', () => {
   const bad = [
     'rm -rf /',
