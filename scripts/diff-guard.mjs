@@ -344,7 +344,7 @@ export function formatReportText(report, { detailed = false } = {}) {
     return lines.join('\n');
   }
   if (report.status === 'NO_GIT') {
-    lines.push(`llmkit-diff: NO_GIT — ${report.reason}`);
+    lines.push(`llmkit-diff: NO_GIT (${report.reason})`);
     return lines.join('\n');
   }
 
@@ -499,7 +499,7 @@ function main(args) {
     if (opts.json) {
       console.log(JSON.stringify(res, null, 2));
     } else if (!res.ok) {
-      console.error(`llmkit-diff start: ${res.status} — ${res.error}`);
+      console.error(`llmkit-diff start: ${res.status}: ${res.error}`);
     } else {
       console.log(
         `llmkit-diff start: session ${res.sessionId} (mode=${res.mode}, branch=${res.branch}, ` +
@@ -527,7 +527,7 @@ function main(args) {
     console.log(
       opts.json
         ? JSON.stringify(res, null, 2)
-        : `llmkit-diff approve: recorded ${res.approval.id} (${res.approval.type}) — ${res.trustNote}`,
+        : `llmkit-diff approve: recorded ${res.approval.id} (${res.approval.type}). ${res.trustNote}`,
     );
     return 0;
   }
