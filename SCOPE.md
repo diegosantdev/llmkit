@@ -17,7 +17,7 @@ A skill belongs here when **all** are true:
 - Persona or style skills ("talk like a pirate").
 - Anything that publishes, pays or deletes without explicit authorization for the action and target. Honor authorization already given; ask only if missing or materially changed.
 - Wrappers around a single CLI that the CLI's own docs already cover.
-- Telemetry of any kind.
+- Telemetry, cloud synchronization, team dashboards, desktop/web GUIs, AI-based scope inference, autonomous semantic rollback, multi-agent same-worktree conflict resolution, or turning llmkit into a general-purpose version-control system.
 
 ## Overlap policy
 

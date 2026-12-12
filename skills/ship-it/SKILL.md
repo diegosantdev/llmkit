@@ -13,7 +13,7 @@ Prepare the release completely before any permission question. Existing explicit
 2. `production-readiness` checked for first releases and major changes.
 3. `security-pass` on the release diff when it touches sensitive areas.
 4. `license-audit` if dependencies changed or the project is being published.
-5. Version bumped and changelog updated. Working tree clean. On the intended branch.
+5. Version bumped and changelog updated. Working tree clean. On the intended branch. If Task Guard is enabled, `llmkit-task report` shows no pending violations or incomplete recovery for the released work.
 6. Rollback plan written: the exact command or steps to restore the previous version.
 
 ## Release

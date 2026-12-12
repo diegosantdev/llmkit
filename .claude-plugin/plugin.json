@@ -1,7 +1,7 @@
 {
   "name": "llmkit",
-  "version": "0.3.0",
-  "description": "Focused AI-coding workflows: 21 skills, 2 review agents, Diff Guard (scope, diff inspection, test evidence and completion guard), checkpoints, safety hooks and templates.",
+  "version": "0.4.0",
+  "description": "Focused AI-coding workflows: 21 skills, 2 review agents, Diff Guard (scope, diff inspection, test evidence and completion guard), Task Guard with task-level diff and surgical hunk-level recovery, checkpoints, safety hooks and templates.",
   "license": "MIT",
   "keywords": ["claude-code", "skills", "ai-coding", "llm-engineering", "agents", "security", "hooks", "diff-guard"]
 }

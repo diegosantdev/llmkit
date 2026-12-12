@@ -21,6 +21,16 @@ Its `checkpoint create` command accepts only named project-relative files and wr
 
 The command does not save a separate version from the index or change Git history. Keep the index intact and inspect it separately when staged and unstaged edits coexist. A copy-only skill installation does not install this command; use a verified private copy if the checkout is unavailable.
 
+## If Task Guard is enabled (`tasks.enabled` in `.llmkit/diff-guard.json`)
+
+The developer owns task boundaries: ask them to run `llmkit-task start --name "<task>" --scope <glob>` before the work and `llmkit-task finish` after it. Supported edit tools then capture each file's original bytes before its first write.
+
+- Inspect with `llmkit-task diff`, `review` or `report`; they never modify files.
+- To undo only part of the work, generate a preview: `llmkit-task undo <task-id> --hunk <id>`, `--file <path>` or `--outside-scope`. Show the developer the plan, its conflicts and warnings.
+- Never run `llmkit-task recovery apply`, `scope approve`, `start`, `finish` or `abandon` yourself; the hooks block them and the developer authorizes with the plan's token.
+- After any recovery, earlier verification is stale. Re-run checks (`llmkit-task verify`) before reporting the result.
+- Files changed by shell commands without pre-write capture are reported as partial coverage; do not claim they are recoverable.
+
 ## While working
 
 - Keep verifiable slices; create commits only within the authorized workflow.

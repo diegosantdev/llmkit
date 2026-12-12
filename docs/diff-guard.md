@@ -1,6 +1,6 @@
 # Diff Guard (`v0.3.0`)
 
-Diff Guard adds local Git diff inspection, explicit scope control, test-evidence tracking, and a Completion Guard (`Stop` hook) on top of `llmkit`'s command/secret hooks and file checkpoints — with zero external dependencies (Node.js 20+ and Git only).
+Diff Guard adds local Git diff inspection, explicit scope control, test-evidence tracking, and a Completion Guard (`Stop` hook) on top of `llmkit`'s command/secret hooks and file checkpoints, with zero external dependencies (Node.js 20+ and Git only).
 
 When `.llmkit/diff-guard.json` is absent or `"enabled": false` (and no session is active), Diff Guard stays inactive and preserves `v0.2.0` behavior unchanged.
 
@@ -67,13 +67,17 @@ When linked via npm (`npm link`), invoke the same CLI with `llmkit-diff`.
 
 `autoRollback` is enforced to remain `false`: Diff Guard never executes destructive automatic rollbacks and never overwrites developer work.
 
+### Task Guard & Surgical Recovery (`v0.4.0`, opt-in)
+
+`.llmkit/diff-guard.json` also accepts optional `tasks`, `recovery`, `verification`, and `checkpoints` sections (all disabled by default; existing `v0.3.0` files stay valid without migration). When `tasks.enabled: true`, active task scope, budgets, checkpoint coverage, and task-bound verification flow through the same `PreToolUse`, `PostToolUse`, and `Stop` Completion Guard pipeline (including per-fingerprint and global anti-loop caps). See [task-diff.md](task-diff.md), [smart-checkpoints.md](smart-checkpoints.md), and [surgical-recovery.md](surgical-recovery.md).
+
 ## What Diff Guard inspects
 
 1. **Session baseline & pre-existing work:** `llmkit-diff start` captures `HEAD`, branch, Git index stage entries and modes, plus SHA-256 digests of every pre-existing dirty or untracked file. Untouched pre-existing developer work is reported as preserved and never counted against the session. Further edits to previously dirty files are detected by content hash delta.
 2. **Scope & protected paths:** Normalizes Windows/Linux separators, rejects `..` traversal and symlinks/junctions escaping the project root, checks authorized globs (`In scope` vs `Out of scope`), and always protects `.llmkit/**`.
 3. **Automatic diff checks:** Detects modified, added, deleted, renamed, staged, and permission-changed files, branch/HEAD switches mid-session, added credentials (via `secret-scan` without printing values), dependency manifest/lockfile edits, unexpected configuration edits, deleted test files, test-weakening markers (`.skip`, `.only`, `xit`, `@unittest.skip`, net removed tests/assertions), and configurable file/line/deletion limits.
 4. **Test evidence tracking (`PostToolUse`):** Links recognized test commands (`npm test`, `npm run check`, `node --test`, `vitest`, `jest`, `pytest`, `unittest`, `go test`, `cargo test`, `dotnet test`, or custom `checks.testCommands`) to the exact `diffFingerprint` tested, rejects failure-masking wrappers (`|| true`, `; exit 0`, `; <trailing>`, `&& <post-test-cmd>`, pipes like `| cat`/`| Out-Null`, `--passWithNoTests`, `--help`/`--collect-only`/`--listTests`, `node -e ... --test`, `-ErrorAction SilentlyContinue`), rejects zero-test runs, invalidates prior passing evidence after subsequent code edits (including mid-session commits), and records `exitSource` (`host-exit-code` vs `runner-summary-heuristic` for hosts like Codex `0.173.0` whose `Bash` `PostToolUse` omits a numeric exit code). An exit code of `0` confirms the recorded check passed on that diff fingerprint; it does not guarantee the absence of bugs.
-5. **Completion Guard (`Stop`) with anti-loop caps:** Blocks premature completion in `strict` mode (or on integrity tampering) while enforcing both `maxStopBlocksPerFingerprint` (default `2`) and global `maxTotalStopBlocks` (default `5`). When a cap is reached, completion is allowed with explicit status `UNVERIFIED` or `VIOLATIONS_PENDING` — never `PASS` and never automatic rollback.
+5. **Completion Guard (`Stop`) with anti-loop caps:** Blocks premature completion in `strict` mode (or on integrity tampering) while enforcing both `maxStopBlocksPerFingerprint` (default `2`) and global `maxTotalStopBlocks` (default `5`). When a cap is reached, completion is allowed with explicit status `UNVERIFIED` or `VIOLATIONS_PENDING`, never `PASS` and never automatic rollback.
 6. **Checkpoint integration:** Passing `--checkpoint <new-external-dir>` to `llmkit-diff start` delegates to [checkpoint.mjs](../scripts/checkpoint.mjs) to snapshot pre-existing dirty/untracked files outside the repo and prints the manual recovery command in `llmkit-diff report`.
 
 ## Human exception approval (`llmkit-diff approve`)

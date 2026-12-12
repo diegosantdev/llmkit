@@ -1,0 +1,153 @@
+{
+  "generatedAt": "2026-12-12T05:46:51.263Z",
+  "mode": "full",
+  "environment": {
+    "os": "win32 10.0.19041",
+    "cpu": "AMD Ryzen 5 3600X 6-Core Processor             ",
+    "logicalCpus": 12,
+    "memoryGiB": 15.9,
+    "node": "v26.12.0",
+    "git": "git version 2.43.0.windows.1"
+  },
+  "performance": {
+    "disabledTaskTrackingInProcessMs": {
+      "n": 200,
+      "p50": 0.94,
+      "p95": 1.58,
+      "max": 4.59
+    },
+    "nodeColdStartMs": {
+      "n": 25,
+      "p50": 50.46,
+      "p95": 109.71,
+      "max": 121.02
+    },
+    "preToolHookWallClockTasksDisabledMs": {
+      "n": 25,
+      "p50": 85.41,
+      "p95": 95.95,
+      "max": 99.41
+    },
+    "preToolHookWallClockTasksEnabledMs": {
+      "n": 25,
+      "p50": 90.48,
+      "p95": 99.7,
+      "max": 140.44
+    },
+    "smallFilePreWriteCaptureMs": {
+      "n": 100,
+      "p50": 25.41,
+      "p95": 31.39,
+      "max": 57.67
+    },
+    "taskDiffFiles": 100,
+    "taskDiff100FilesMs": {
+      "n": 10,
+      "p50": 131.93,
+      "p95": 149.82,
+      "max": 149.82
+    },
+    "singleHunkPreviewMs": {
+      "n": 10,
+      "p50": 143.67,
+      "p95": 166.96,
+      "max": 166.96
+    },
+    "recovery10MB100Files": {
+      "files": 100,
+      "bytes": 10699110,
+      "previewMs": 336.1,
+      "applyMs": 823.2,
+      "totalMs": 1159.4,
+      "status": "COMPLETED",
+      "verifiedFiles": 100
+    },
+    "recovery50MB500Files": {
+      "files": 500,
+      "bytes": 54361910,
+      "previewMs": 1381.1,
+      "applyMs": 3628.9,
+      "totalMs": 5010,
+      "status": "COMPLETED",
+      "verifiedFiles": 500
+    }
+  },
+  "scopeContainment": {
+    "unauthorizedSupportedAttempts": 4,
+    "preventedBeforeWrite": 4,
+    "allowedInScopeAttempts": 3,
+    "falsePositiveDenials": 0,
+    "unknownShellOperations": 1,
+    "shellChangesDetectedAfterExecution": 1,
+    "note": "Strict mode; supported edit tools only. Shell mutations are detected after execution (warn policy), not prevented."
+  },
+  "precision": {
+    "selectedHunks": 2,
+    "selectedReverted": 2,
+    "unselectedHunks": 4,
+    "unselectedPreserved": 4,
+    "preExistingDeveloperChangePreserved": true,
+    "laterTaskChangePreserved": true,
+    "conflictsReported": 0,
+    "recoveryStatus": "COMPLETED",
+    "overlapConflictCorrectlyIdentified": true
+  },
+  "cost": {
+    "target": "revert 2 unwanted hunks (one shares a file with 2 wanted hunks), keep 4 wanted hunks, keep later-task and pre-existing work",
+    "llmkitSelectiveRecovery": {
+      "commands": 3,
+      "elapsedMs": 273.6,
+      "unintendedChangesLost": 0
+    },
+    "coarseWholeTreeSnapshotRestore": {
+      "commands": 1,
+      "elapsedMs": "not measured (restore from task-start snapshot is a single copy)",
+      "unintendedChangesLost": 5,
+      "note": "Restores every file to its task-start state: all 4 wanted hunks and the later task hunk are lost and must be re-done. Pre-existing work survives only if the snapshot captured it."
+    },
+    "manualFileRecovery": {
+      "commands": "manual: open 2 files, identify and hand-revert 2 hunks, re-check 3 neighbours",
+      "elapsedMs": "not measured (human time)",
+      "unintendedChangesLost": "depends on care; file-level checkout of login.ts alone would lose 2 wanted hunks + 1 later-task hunk"
+    }
+  },
+  "verificationIntegrity": {
+    "cases": [
+      {
+        "name": "missing verification detected",
+        "ok": true
+      },
+      {
+        "name": "masked failure rejected",
+        "ok": true
+      },
+      {
+        "name": "zero-test run rejected",
+        "ok": true
+      },
+      {
+        "name": "fresh passing evidence accepted",
+        "ok": true
+      },
+      {
+        "name": "stale evidence detected after code change",
+        "ok": true
+      },
+      {
+        "name": "premature completion would be intercepted",
+        "ok": true
+      }
+    ],
+    "incorrectVerificationApprovals": 0
+  },
+  "storage": {
+    "fullRepositorySnapshotBytes": 2156400,
+    "selectedFileCheckpointBytes": 106570,
+    "incrementalTaskObjectBytes": 10818,
+    "taskStateTotalBytesIncludingLedgerAndDelta": 103674,
+    "secondTaskAddedObjectBytes": 0,
+    "note": "Task 2 restores the exact task-1 baseline bytes, so content addressing deduplicates its endpoint objects."
+  },
+  "peakRssMiB": 363.4,
+  "durationSeconds": 40.1
+}

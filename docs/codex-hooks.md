@@ -21,7 +21,7 @@ codex plugin add llmkit@llmkit
 
 Start a fresh session and inspect `/hooks` in the CLI or **Settings > Hooks** in the app. Installing a plugin does not grant hook trust: review the commands and hook scripts before authorizing execution. Codex requires re-review when packaged files change.
 
-The compatibility manifest `.codex-plugin/plugin.json` points explicitly to `hooks/codex.json`. On Windows under Codex CLI `0.167.0-alpha.3.2` and `0.173.0-alpha.4.1`, keeping only `.codex-plugin/plugin.json` (without a root `plugin.json`) allows clean installation and `/hooks` discovery in an isolated profile.
+The compatibility manifest `.codex-plugin/plugin.json` points explicitly to `hooks/codex.json`. On Windows under Codex CLI `0.167.0-alpha.3.2`, `0.173.0-alpha.4.1`, and `0.177.3`, keeping only `.codex-plugin/plugin.json` (without a root `plugin.json`) allows clean installation and `/hooks` discovery in an isolated profile.
 
 ## Per-project configuration
 
@@ -30,7 +30,7 @@ npm run hook-check -- --project
 node scripts/hook-check.mjs --emit-project-config
 ```
 
-The second command prints JSON only. Review it and merge the `PreToolUse`, `PostToolUse`, and `Stop` entries into the target project's `.codex/hooks.json` without replacing existing hooks. Open `/hooks` to review and trust the entries. Each generated command pins the absolute path of this llmkit checkout and verifies the SHA-256 digests of all 13 hook and Diff Guard scripts before running; if you move the checkout or modify scripts, regenerate and review the config.
+The second command prints JSON only. Review it and merge the `PreToolUse`, `PostToolUse`, and `Stop` entries into the target project's `.codex/hooks.json` without replacing existing hooks. Open `/hooks` to review and trust the entries. Each generated command pins the absolute path of this llmkit checkout and verifies the SHA-256 digests of all 16 hook, Diff Guard, and Task Guard scripts before running; if you move the checkout or modify scripts, regenerate and review the config.
 
 ## Boundaries and verification
 

@@ -33,3 +33,4 @@ State, in this shape:
 - Pre-existing failures: use a recorded baseline or an isolated comparison. Never reset a dirty working tree to prove a baseline. If you cannot establish it, call the failure unattributed.
 - Retain command exit status and enough output to explain failures. An empty filtered log is not proof of success.
 - If you cannot verify something, say so plainly. Never imply you did.
+- With Task Guard enabled, `llmkit-task report` separates scope, diff, checkpoint coverage and test/build/lint/type-check evidence. Report its status as written; `VERIFIED_FOR_CONFIGURED_CHECKS` is not proof of correctness, and evidence recorded before a recovery is stale.

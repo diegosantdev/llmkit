@@ -13,15 +13,17 @@ Instructions for agents working **on this repository** (not the ones the toolkit
 - `npm run benchmark -- prepare <new-disposable-directory>`: create matched comparison fixtures; keep the starting digest. See `evals/benchmark.md` for judging and limits.
 - `npm run checkpoint -- --help`: create, verify or recover explicit file snapshots in new directories.
 - `npm run diff -- --help`: initialize, start, inspect, report, approve or check compatibility for Diff Guard sessions.
+- `npm run task -- --help`: start, inspect, diff, review, verify, selectively undo/recover and finish Task Guard tasks.
+- `npm run task-benchmark`: run the v0.4.0 Task Guard & Surgical Recovery performance, precision, verification and storage benchmark suite.
 - `npm run hook-check -- --project`: exercise the generated Codex project-hook launcher without activating it.
 
 ## Layout
 
 - `skills/<name>/SKILL.md`: one skill per folder, name equals folder name.
 - `agents/`, `commands/`: Claude Code agents and slash commands.
-- `hooks/hooks.json`, `hooks/codex.json`, `scripts/hooks/` and `scripts/diff-guard/`: safety hooks, Diff Guard engine and their code.
+- `hooks/hooks.json`, `hooks/codex.json`, `scripts/hooks/`, `scripts/diff-guard/` and `scripts/tasks/`: safety hooks, Diff Guard engine, Task Guard & Surgical Recovery engine and their code.
 - `templates/`: files users copy into their projects.
-- `docs/`, `evals/`: gap analysis and behavior scenarios.
+- `docs/`, `evals/`: gap analysis, Task Guard/Surgical Recovery guides and behavior scenarios.
 
 ## Rules
 

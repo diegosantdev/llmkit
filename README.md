@@ -1,19 +1,22 @@
 # llmkit
 
-**Practical workflows and tested guardrails for AI-assisted coding (`v0.3.0`).** 21 focused skills, 2 review agents, local file checkpoints, optional Codex and Claude Code hooks, and **Diff Guard** (Scope Guard, Git diff inspection, test-evidence tracking, and Completion Guard).
+**Open-source safety, verification and surgical recovery layer for AI coding agents (`v0.4.0`).** Control task scope, verify changes and selectively undo unwanted edits without losing your good work.
 
-Use the direct path for a small edit, a testable plan for a feature, and stronger checks for data changes or releases. Preserve the project's stack and the user's existing work.
+**Keep the good changes. Undo the bad ones.**
 
-## What improves the workflow
+21 focused skills, 2 review agents, local file checkpoints, optional Codex and Claude Code hooks, **Diff Guard** (`v0.3.0`), and **Task Guard + Surgical Recovery** (`v0.4.0`), with zero external package dependencies (Node.js 20+ and Git only).
 
-- **Local setup:** preview the files, choose 8 core skills or the full set, update only unchanged files recorded by the installer, and cleanly uninstall per target when needed.
-- **Diff Guard (`v0.3.0`):** capture a Git session baseline (preserving pre-existing developer changes), enforce authorized file scopes, detect out-of-scope edits, deletions, added secrets, dependency/config changes and weakened tests, link unmasked test evidence to the exact diff fingerprint, and block premature completion with anti-loop caps.
+## Prevent → Track → Verify → Recover
+
+- **Task Guard & Surgical Recovery (`v0.4.0`, opt-in):** track explicit tasks independently within a session, capture pre-write file baselines automatically on supported edits (preserving pre-existing developer work, staged changes and later tasks), inspect immutable task diffs, and selectively undo a task, file, individual diff hunk or recorded operation with conflict detection and recovery-of-recovery.
+- **Diff Guard (`v0.3.0`, opt-in):** enforce authorized file scopes, detect deletions, added secrets, dependency/config changes and weakened tests, link unmasked test evidence to the exact diff fingerprint, and block premature completion with bounded anti-loop caps.
+- **Local setup:** preview files, choose 8 core skills or the full set, update only unchanged files recorded by the installer, and cleanly uninstall per target when needed.
 - **Proportional process:** no spec ceremony for a typo, no repeated approval for already authorized work.
-- **Recovery:** snapshot explicit working files and verify/recover their bytes to a new directory without touching Git (and optionally integrate pre-task checkpoints with `llmkit-diff start --checkpoint`).
-- **Focused safety:** credential scanning includes examples and comments; command checks cover representative Bash and PowerShell hazards plus Diff Guard tamper/self-approval attempts.
-- **Evidence:** automated infrastructure tests, behavior evaluation rubrics, and isolated Git workflow benchmarks.
+- **Manual checkpoints:** snapshot explicit working files and verify/recover their bytes to a new directory without touching Git (`llmkit-checkpoint`).
+- **Focused safety:** credential scanning includes examples and comments; command guards cover representative Bash and PowerShell hazards plus Diff Guard / Task Guard self-authorization and tamper attempts.
+- **Evidence:** automated regression and security suites, behavior evaluation rubrics, isolated Git workflow benchmarks, and reproducible Task Guard/Surgical Recovery benchmarks.
 
-See [CHANGELOG.md](CHANGELOG.md) for release history, [docs/diff-guard.md](docs/diff-guard.md) for Diff Guard details, and the [ecosystem audit of 18 projects](docs/ecosystem-audit.md) plus [architecture comparison](docs/gap-analysis.md) for the design tradeoffs behind this toolkit.
+See [CHANGELOG.md](CHANGELOG.md), [docs/task-diff.md](docs/task-diff.md), [docs/smart-checkpoints.md](docs/smart-checkpoints.md), [docs/surgical-recovery.md](docs/surgical-recovery.md), [docs/diff-guard.md](docs/diff-guard.md), and the [ecosystem audit of 18 projects](docs/ecosystem-audit.md) plus [architecture comparison](docs/gap-analysis.md).
 
 ## Install locally
 
@@ -78,24 +81,49 @@ npm run diff -- compat
 
 When linked via npm (`npm link`), invoke the same commands with `llmkit-diff`. Explicit exception approvals use `llmkit-diff approve --project "../my-app" --scope "..." --reason "..." --confirm-human` outside agent runtimes. See [the Diff Guard guide](docs/diff-guard.md) for policy options, test-evidence rules, anti-loop caps, and checkpoint recovery integration.
 
+## Task Guard & Surgical Recovery (`v0.4.0`)
+
+Enable per project in `.llmkit/diff-guard.json` (`"tasks": { "enabled": true }`, `"recovery": { "enabled": true }`). When disabled, `v0.3.0` behavior is preserved unchanged.
+
+```text
+llmkit-task start --name "Fix authentication" --profile micro --scope "src/auth/**"
+# ...agent edits files; PreToolUse captures each file's baseline before its first write...
+llmkit-task diff                          # task-specific diff & hunk IDs
+llmkit-task review                        # interactive hunk review (read-only)
+llmkit-task undo task-001 --hunk h6edcbda461f2 --dry-run
+llmkit-task undo task-001 --outside-scope --dry-run
+llmkit-task recovery apply plan-001 --confirm <token>   # developer only
+llmkit-task verify                        # re-verify after recovery (previous evidence is stale)
+llmkit-task finish                        # freeze immutable historical delta
+llmkit-task report task-001
+```
+
+Why task-aware selective recovery differs from restoring a whole-tree snapshot:
+
+- **Same-file precision:** revert an unwanted hunk (e.g. a deleted rate limiter) while keeping valid fixes in the same file.
+- **Task isolation:** undoing Task A preserves non-overlapping changes from Task B, pre-existing uncommitted edits (version B, not `HEAD`), untracked files, and staged index entries; overlapping edits raise explicit `CONFLICT_*` errors instead of guessing.
+- **Evidence-bound verification:** recovery automatically marks prior test evidence `TEST_EVIDENCE_STALE`; `llmkit-task report` separates scope, diff, checkpoint coverage, and native vs heuristic verification.
+
+See [docs/task-diff.md](docs/task-diff.md), [docs/smart-checkpoints.md](docs/smart-checkpoints.md), and [docs/surgical-recovery.md](docs/surgical-recovery.md) for full configuration, conflict codes, authorization boundaries and limits.
+
 ## Hooks
 
 When a compatible Claude Code or Codex host loads and trusts this plugin's hooks:
 
 - **PreToolUse:**
-  - **guard-bash** checks `Bash` and `PowerShell` calls for representative catastrophic literal commands (root/home deletion including `${env:USERPROFILE}`, unquoted `$IFS` splitting, joined `cmd` switches, protected-branch force pushes, download/decode-to-shell patterns) plus attempts to self-approve Diff Guard exceptions or tamper with `.llmkit/diff-*.json`.
+  - **guard-bash** checks `Bash` and `PowerShell` calls for representative catastrophic literal commands (root/home deletion including `${env:USERPROFILE}`, unquoted `$IFS` splitting, joined `cmd` switches, protected-branch force pushes, download/decode-to-shell patterns) plus attempts to self-approve Diff Guard exceptions, self-authorize Task Guard recovery/scope (`llmkit-task recovery apply`, `scope approve`, `start`, `finish`, `abandon`), or tamper with `.llmkit/**`.
   - **secret-scan** checks new `Write`, `Edit` and legacy `MultiEdit` content (Claude Code) or added lines in `apply_patch` (Codex) for recognized credential shapes without echoing detected values.
-  - **diff-pre-tool / codex-pre-tool** enforces `.llmkit/**` protection, symlink/traversal rejection, `protectedPaths`, and authorized scope globs when Diff Guard is active.
-- **PostToolUse (`diff-post-tool` / `codex-post-tool`):** inspects Git changes against the session baseline after shell or file edits and records hash-chained test evidence bound to the exact diff fingerprint (rejecting failure-masking commands like `|| true` or `--passWithNoTests`).
-- **Stop (`diff-stop` / `codex-stop`):** Completion Guard verifies diff, scope, and fresh test evidence before finishing, with dual anti-loop caps (`2` per diff fingerprint, `5` global per task), exiting as `UNVERIFIED` or `VIOLATIONS_PENDING` on cap — never `PASS` and never automatic rollback (`autoRollback` is enforced `false`).
+  - **diff-pre-tool / codex-pre-tool** enforces `.llmkit/**` protection, symlink/traversal rejection, `protectedPaths`, authorized scope globs, Task Guard budgets/pre-write baseline capture, and `unknownMutationPolicy` (`warn` | `block`) on shell commands when active.
+- **PostToolUse (`diff-post-tool` / `codex-post-tool`):** inspects Git changes against the session/task baseline, attributes supported edits vs shell mutations, and records hash-chained verification evidence bound to the exact diff/task fingerprint (rejecting failure-masking commands and preserving `NATIVE_EXIT_CODE` vs `RUNNER_SUMMARY_HEURISTIC` provenance).
+- **Stop (`diff-stop` / `codex-stop`):** Completion Guard verifies diff, task budgets, scope, recovery transactions, and fresh verification evidence before finishing, with dual anti-loop caps (`2` per diff fingerprint, `5` global). When a cap is reached, it exits as `UNVERIFIED` or `VIOLATIONS_PENDING`, never `PASS` and never automatic rollback (`autoRollback` is enforced `false`).
 
 Session switches `LLMKIT_GUARD=off`, `LLMKIT_SECRET_SCAN=off`, and `LLMKIT_DIFF_GUARD=off` disable the corresponding hook in the current session.
 
 ### Technical boundaries
 
-- **Not a sandbox:** Hooks and Diff Guard are local workflow guardrails and heuristics — **not** an OS sandbox and **not** a security boundary against processes running with the same filesystem permissions.
+- **Not a sandbox:** Hooks and Diff Guard are local workflow guardrails and heuristics, not an OS sandbox or a security boundary against processes running with the same filesystem permissions.
 - **No automatic activation:** Copying skills via `setup` never enables hooks; hooks enforce only when explicitly loaded and trusted in a compatible client version.
-- **Human approval & test limits:** `process.stdin.isTTY` does not prove human presence (agents can spawn pseudoterminals), and a test exit code of `0` only confirms the recorded command ran cleanly on that diff fingerprint — not the absence of bugs. Keep host sandboxing, native approval prompts, and code review enabled.
+- **Human approval & test limits:** `process.stdin.isTTY` does not prove human presence (agents can spawn pseudoterminals), and a test exit code of `0` only confirms the recorded command ran cleanly on that diff fingerprint. Keep host sandboxing, native approval prompts, and code review enabled.
 
 ## Recover selected files
 
@@ -109,7 +137,7 @@ npm run evals -- list
 npm run evals -- template --output observations.json
 ```
 
-`check` validates toolkit structure and tests hooks, setup/update/uninstall/doctor, checkpoint recovery, validation and evaluation tooling. CI is configured for Linux and Windows on Node 20, 22 and 24.
+`check` validates toolkit structure and tests hooks, setup/update/uninstall/doctor, checkpoint recovery, Diff Guard, Task Guard, Surgical Recovery, validation and evaluation tooling. CI is configured for Linux, Windows and macOS on Node 20, 22 and 24. Run `npm run task-benchmark` to reproduce the v0.4.0 performance, precision, verification and storage benchmarks.
 
 The [24 behavior scenarios](evals/scenarios.md) cover every skill and include controls for small edits, missing capabilities and offline verification. Record observations from real agent sessions and run `npm run evals -- score observations.json` to aggregate them; missing checks cannot pass and stale rubric digests are rejected.
 

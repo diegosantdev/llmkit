@@ -1,8 +1,8 @@
 {
   "name": "llmkit",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "Lean, tested AI-coding toolkit with Diff Guard, checkpoints and safety hooks",
+  "description": "Lean, tested AI-coding toolkit with Diff Guard, Task Guard, surgical recovery, checkpoints and safety hooks",
   "license": "MIT",
   "type": "module",
   "engines": { "node": ">=20" },
@@ -10,7 +10,8 @@
     "llmkit-setup": "scripts/setup.mjs",
     "llmkit-doctor": "scripts/doctor.mjs",
     "llmkit-checkpoint": "scripts/checkpoint.mjs",
-    "llmkit-diff": "scripts/diff-guard.mjs"
+    "llmkit-diff": "scripts/diff-guard.mjs",
+    "llmkit-task": "scripts/task.mjs"
   },
   "scripts": {
     "validate": "node scripts/validate.mjs",
@@ -22,6 +23,8 @@
     "benchmark": "node scripts/benchmark.mjs",
     "hook-check": "node scripts/hook-check.mjs",
     "checkpoint": "node scripts/checkpoint.mjs",
-    "diff": "node scripts/diff-guard.mjs"
+    "diff": "node scripts/diff-guard.mjs",
+    "task": "node scripts/task.mjs",
+    "task-benchmark": "node scripts/task-benchmark.mjs"
   }
 }
