@@ -175,8 +175,8 @@ export function stateFilePath(projectRoot, name, externalStateDir = null) {
   return assertNoLinkSegments(dir, name);
 }
 
-export function withLock(projectRoot, fn, { externalStateDir = null, timeoutMs = LOCK_TIMEOUT_MS } = {}) {
-  const lockFile = stateFilePath(projectRoot, LOCK_FILE, externalStateDir);
+export function withLock(projectRoot, fn, { externalStateDir = null, timeoutMs = LOCK_TIMEOUT_MS, lockName = LOCK_FILE } = {}) {
+  const lockFile = stateFilePath(projectRoot, lockName, externalStateDir);
   const started = Date.now();
   let acquired = false;
 
@@ -185,7 +185,6 @@ export function withLock(projectRoot, fn, { externalStateDir = null, timeoutMs =
       const fd = openSync(lockFile, 'wx');
       try {
         writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: Date.now() }) + '\n', 'utf8');
-        fsyncSync(fd);
       } finally {
         closeSync(fd);
       }

@@ -83,7 +83,7 @@ export function isCodeFile(relPath) {
   return true;
 }
 
-function runGit(projectRoot, args) {
+export function runGit(projectRoot, args) {
   return spawnSync('git', ['-C', projectRoot, ...args], {
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
@@ -116,7 +116,7 @@ export function checkGitRepository(projectRoot) {
   return { isGitRepo: true, error: null, topLevel };
 }
 
-function fileHashAndMeta(projectRoot, relPath) {
+export function fileHashAndMeta(projectRoot, relPath) {
   const full = join(projectRoot, ...normalizePosixPath(relPath).split('/'));
   if (!existsSync(full)) {
     return { exists: false, isSymlink: false, escapesRoot: false, size: 0, mode: null, sha256: null };
@@ -154,7 +154,7 @@ function fileHashAndMeta(projectRoot, relPath) {
   };
 }
 
-function parseIndexStage(projectRoot) {
+export function parseIndexStage(projectRoot) {
   const res = runGit(projectRoot, ['ls-files', '--stage', '-z']);
   const entries = {};
   if (res.status !== 0 || !res.stdout) {
@@ -179,7 +179,7 @@ function parseIndexStage(projectRoot) {
   return entries;
 }
 
-function parsePorcelainStatus(projectRoot) {
+export function parsePorcelainStatus(projectRoot) {
   const res = runGit(projectRoot, ['status', '--porcelain=v1', '-z', '-uall']);
   const items = new Map();
   const renames = [];
@@ -210,7 +210,7 @@ function parsePorcelainStatus(projectRoot) {
   return { items, renames };
 }
 
-function currentHeadAndBranch(projectRoot) {
+export function currentHeadAndBranch(projectRoot) {
   const headRes = runGit(projectRoot, ['rev-parse', '--verify', 'HEAD']);
   const head = headRes.status === 0 ? headRes.stdout.trim() : null;
   const branchRes = runGit(projectRoot, ['symbolic-ref', '--short', 'HEAD']);
@@ -270,11 +270,13 @@ export function captureBaseline(projectRoot) {
 }
 
 function diffLinesForPath(projectRoot, relPath, { staged = false, baseRef = null } = {}) {
+  // --no-ext-diff/--no-textconv: repository-controlled diff drivers must never execute during inspection.
+  const safe = ['diff', '--no-ext-diff', '--no-textconv', '--unified=0', '--no-color'];
   const args = baseRef
-    ? ['diff', '--unified=0', '--no-color', baseRef, '--', relPath]
+    ? [...safe, baseRef, '--', relPath]
     : staged
-      ? ['diff', '--cached', '--unified=0', '--no-color', '--', relPath]
-      : ['diff', '--unified=0', '--no-color', '--', relPath];
+      ? [...safe, '--cached', '--', relPath]
+      : [...safe, '--', relPath];
   const res = runGit(projectRoot, args);
   if (res.status !== 0 || !res.stdout) {
     return { added: [], removed: [] };
@@ -304,7 +306,7 @@ const TEST_WEAKEN_PATTERNS = [
 const TEST_CASE_RE = /\b(?:test|it)\s*\(|^\s*def\s+test_\w+\s*\(|^\s*func\s+Test\w+\s*\(/;
 const ASSERTION_RE = /\b(?:assert(?:\.\w+)?|expect)\s*\(/;
 
-function inspectTestWeakening(relPath, addedLines, removedLines) {
+export function inspectTestWeakening(relPath, addedLines, removedLines) {
   if (!isTestFilePath(relPath)) {
     return [];
   }
@@ -569,4 +571,138 @@ export function inspectSessionChanges(projectRoot, baseline) {
     testWeakening,
     symlinkEscapes,
   };
+}
+
+// Parse `git status --porcelain=v2 --branch -z -uall` in a single Git spawn.
+function parsePorcelainV2(projectRoot) {
+  const res = runGit(projectRoot, ['status', '--porcelain=v2', '--branch', '-z', '-uall']);
+  let head = null;
+  let branch = 'UNBORN';
+  const items = new Map();
+  const staged = new Set();
+  const renames = [];
+  if (res.status !== 0 || !res.stdout) {
+    const fallback = currentHeadAndBranch(projectRoot);
+    return { head: fallback.head, branch: fallback.branch, items, staged, renames };
+  }
+  const splitAfterFields = (line, count) => {
+    let pos = 0;
+    for (let k = 0; k < count; k++) {
+      pos = line.indexOf(' ', pos);
+      if (pos < 0) {
+        return '';
+      }
+      pos++;
+    }
+    return line.slice(pos);
+  };
+  const tokens = res.stdout.split('\0');
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (!tok) {
+      continue;
+    }
+    if (tok.startsWith('# branch.oid ')) {
+      const oid = tok.slice('# branch.oid '.length).trim();
+      head = oid === '(initial)' ? null : oid;
+    } else if (tok.startsWith('# branch.head ')) {
+      const name = tok.slice('# branch.head '.length).trim();
+      branch = name === '(detached)' ? (head ? `DETACHED@${head.slice(0, 12)}` : 'UNBORN') : name;
+    } else if (tok.startsWith('1 ')) {
+      const xy = tok.slice(2, 4);
+      const rel = normalizePosixPath(splitAfterFields(tok, 8));
+      if (rel && !isInternalLlmkitPath(rel)) {
+        items.set(rel, { xy, origPath: null });
+        if (xy[0] !== '.') {
+          staged.add(rel);
+        }
+      }
+    } else if (tok.startsWith('2 ')) {
+      const xy = tok.slice(2, 4);
+      const rel = normalizePosixPath(splitAfterFields(tok, 9));
+      const orig = normalizePosixPath(tokens[++i] ?? '');
+      if (rel && !isInternalLlmkitPath(rel)) {
+        items.set(rel, { xy, origPath: orig || null });
+        if (xy[0] !== '.') {
+          staged.add(rel);
+        }
+        if (orig && !isInternalLlmkitPath(orig)) {
+          renames.push({ from: orig, to: rel, code: xy });
+        }
+      }
+    } else if (tok.startsWith('u ')) {
+      const xy = tok.slice(2, 4);
+      const rel = normalizePosixPath(splitAfterFields(tok, 10));
+      if (rel && !isInternalLlmkitPath(rel)) {
+        items.set(rel, { xy, origPath: null });
+        staged.add(rel);
+      }
+    } else if (tok.startsWith('? ')) {
+      const rel = normalizePosixPath(tok.slice(2));
+      if (rel && !isInternalLlmkitPath(rel)) {
+        items.set(rel, { xy: '??', origPath: null });
+      }
+    }
+  }
+  return { head, branch, items, staged, renames };
+}
+
+// Fast O(1)-git-spawn discovery of paths changed relative to a task baseline (no per-file `git diff`).
+export function listChangedPathsSinceBaseline(projectRoot, baseline) {
+  const { head, branch, items: currentStatus, staged, renames } = parsePorcelainV2(projectRoot);
+  const currentIndex = parseIndexStage(projectRoot);
+  const baseIndex = baseline?.index ?? {};
+  const baseDirty = baseline?.dirtyWorktree ?? {};
+  const baseUntracked = baseline?.untracked ?? {};
+
+  const candidates = new Set([
+    ...Object.keys(baseDirty),
+    ...Object.keys(baseUntracked),
+    ...currentStatus.keys(),
+  ]);
+  for (const rel of Object.keys(baseIndex)) {
+    const cur = currentIndex[rel];
+    const base = baseIndex[rel];
+    if (!cur || cur.blobSha !== base.blobSha || cur.mode !== base.mode) {
+      candidates.add(rel);
+    }
+  }
+  for (const rel of Object.keys(currentIndex)) {
+    if (!baseIndex[rel]) {
+      candidates.add(rel);
+    }
+  }
+  if (baseline?.head && head && head !== baseline.head) {
+    const diffRes = runGit(projectRoot, ['diff', '--name-only', '-z', '--no-ext-diff', '--no-textconv', baseline.head, head]);
+    if (diffRes.status === 0 && diffRes.stdout) {
+      for (const rel of diffRes.stdout.split('\0').filter(Boolean)) {
+        candidates.add(normalizePosixPath(rel));
+      }
+    }
+  }
+
+  const changedPaths = [];
+  for (const rel of [...candidates].sort()) {
+    if (!rel || isInternalLlmkitPath(rel)) {
+      continue;
+    }
+    const baseIdx = baseIndex[rel] ?? null;
+    const curIdx = currentIndex[rel] ?? null;
+    const basePrior = baseDirty[rel] ?? baseUntracked[rel] ?? null;
+    const indexChanged = (baseIdx?.blobSha ?? null) !== (curIdx?.blobSha ?? null) || (baseIdx?.mode ?? null) !== (curIdx?.mode ?? null);
+    if (basePrior && !indexChanged) {
+      const curMeta = fileHashAndMeta(projectRoot, rel);
+      const modeSame = process.platform === 'win32' || !curMeta.exists || basePrior.mode === curMeta.mode;
+      if (modeSame && basePrior.exists === curMeta.exists && basePrior.sha256 === curMeta.sha256 && basePrior.isSymlink === curMeta.isSymlink) {
+        continue;
+      }
+    }
+    changedPaths.push(rel);
+  }
+  for (const r of renames) {
+    if (r.from && !isInternalLlmkitPath(r.from) && !changedPaths.includes(r.from)) {
+      changedPaths.push(r.from);
+    }
+  }
+  return { head, branch, index: currentIndex, staged, changedPaths: changedPaths.sort(), renames };
 }

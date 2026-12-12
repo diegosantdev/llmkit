@@ -263,6 +263,23 @@ export function validatePolicy(raw) {
     throw new Error('autoRollback must remain false; destructive automatic rollback is not supported');
   }
 
+  const tasks = validateTasksSection(raw.tasks);
+  const recovery = validateRecoverySection(raw.recovery);
+  const verification = validateVerificationSection(raw.verification);
+  const checkpoints = validateCheckpointsSection(raw.checkpoints);
+  if (tasks.enabled && !enabled) {
+    throw new Error('tasks.enabled requires the Diff Guard policy itself to be enabled');
+  }
+  if (recovery.enabled && !tasks.enabled) {
+    throw new Error('recovery.enabled requires tasks.enabled (recovery is task-scoped)');
+  }
+  if (recovery.granularity.includes('operation') && !checkpoints.history) {
+    throw new Error('recovery.granularity "operation" requires checkpoints.history: true');
+  }
+  if (!tasks.profiles[tasks.defaultProfile]) {
+    throw new Error(`tasks.defaultProfile "${tasks.defaultProfile}" is not defined in tasks.profiles`);
+  }
+
   return {
     enabled,
     mode,
@@ -275,6 +292,209 @@ export function validatePolicy(raw) {
       maxTotalStopBlocks,
     },
     autoRollback: false,
+    tasks,
+    recovery,
+    verification,
+    checkpoints,
+  };
+}
+
+// Task Guard and Surgical Recovery configuration (opt-in, disabled by default).
+
+export const TASK_PROFILE_DEFAULTS = Object.freeze({
+  micro: { maxChangedFiles: 5, maxChangedLines: 150, maxDeletedFiles: 0, requireTestEvidence: true },
+  standard: { maxChangedFiles: 20, maxChangedLines: 800, maxDeletedFiles: 3, requireTestEvidence: true },
+  refactor: { maxChangedFiles: 100, maxChangedLines: 5000, maxDeletedFiles: 20, requireTestEvidence: true },
+});
+
+export const RECOVERY_GRANULARITIES = ['task', 'file', 'hunk', 'operation'];
+export const UNKNOWN_MUTATION_POLICIES = ['warn', 'block'];
+
+function section(raw, name) {
+  if (raw === undefined) {
+    return {};
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`${name} must be an object`);
+  }
+  return raw;
+}
+
+function optBool(obj, key, fallback, name) {
+  return obj[key] === undefined ? fallback : assertBoolean(obj[key], `${name}.${key}`);
+}
+
+function rejectUnknownKeys(obj, allowed, name) {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.includes(key)) {
+      throw new Error(`${name}.${key} is not a recognized setting`);
+    }
+  }
+}
+
+function validateTasksSection(rawInput) {
+  const raw = section(rawInput, 'tasks');
+  rejectUnknownKeys(
+    raw,
+    ['enabled', 'defaultProfile', 'requireExplicitBoundary', 'allowConcurrentTasksPerWorktree', 'unknownMutationPolicy', 'profiles'],
+    'tasks',
+  );
+  const requireExplicitBoundary = optBool(raw, 'requireExplicitBoundary', true, 'tasks');
+  if (!requireExplicitBoundary) {
+    throw new Error('tasks.requireExplicitBoundary must remain true; task boundaries are not inferred automatically');
+  }
+  const allowConcurrent = optBool(raw, 'allowConcurrentTasksPerWorktree', false, 'tasks');
+  if (allowConcurrent) {
+    throw new Error('tasks.allowConcurrentTasksPerWorktree must remain false; only one writable task per worktree is supported');
+  }
+  const unknownMutationPolicy = raw.unknownMutationPolicy ?? 'warn';
+  if (!UNKNOWN_MUTATION_POLICIES.includes(unknownMutationPolicy)) {
+    throw new Error(`tasks.unknownMutationPolicy must be one of: ${UNKNOWN_MUTATION_POLICIES.join(', ')}`);
+  }
+  const rawProfiles = section(raw.profiles, 'tasks.profiles');
+  const profiles = {};
+  for (const [name, defaults] of Object.entries(TASK_PROFILE_DEFAULTS)) {
+    profiles[name] = { ...defaults };
+  }
+  for (const [name, value] of Object.entries(rawProfiles)) {
+    if (!/^[a-z][a-z0-9-]{0,31}$/.test(name)) {
+      throw new Error(`tasks.profiles name "${name}" must be lowercase alphanumeric`);
+    }
+    const prof = section(value, `tasks.profiles.${name}`);
+    rejectUnknownKeys(prof, ['maxChangedFiles', 'maxChangedLines', 'maxDeletedFiles', 'requireTestEvidence'], `tasks.profiles.${name}`);
+    const base = profiles[name] ?? { ...TASK_PROFILE_DEFAULTS.standard };
+    profiles[name] = {
+      maxChangedFiles:
+        prof.maxChangedFiles === undefined ? base.maxChangedFiles : assertNonNegativeInt(prof.maxChangedFiles, `tasks.profiles.${name}.maxChangedFiles`),
+      maxChangedLines:
+        prof.maxChangedLines === undefined ? base.maxChangedLines : assertNonNegativeInt(prof.maxChangedLines, `tasks.profiles.${name}.maxChangedLines`),
+      maxDeletedFiles:
+        prof.maxDeletedFiles === undefined ? base.maxDeletedFiles : assertNonNegativeInt(prof.maxDeletedFiles, `tasks.profiles.${name}.maxDeletedFiles`),
+      requireTestEvidence: optBool(prof, 'requireTestEvidence', base.requireTestEvidence, `tasks.profiles.${name}`),
+    };
+  }
+  return {
+    enabled: optBool(raw, 'enabled', false, 'tasks'),
+    defaultProfile: raw.defaultProfile === undefined ? 'standard' : String(raw.defaultProfile),
+    requireExplicitBoundary: true,
+    allowConcurrentTasksPerWorktree: false,
+    unknownMutationPolicy,
+    profiles,
+  };
+}
+
+function validateRecoverySection(rawInput) {
+  const raw = section(rawInput, 'recovery');
+  rejectUnknownKeys(
+    raw,
+    [
+      'enabled',
+      'granularity',
+      'previewRequired',
+      'requireAuthorization',
+      'conflictPolicy',
+      'allowAutomaticRollback',
+      'preserveGitIndex',
+      'requireCurrentFingerprint',
+      'invalidateTestEvidence',
+    ],
+    'recovery',
+  );
+  const mustBe = (key, expected) => {
+    if (raw[key] !== undefined && raw[key] !== expected) {
+      throw new Error(`recovery.${key} must be ${JSON.stringify(expected)} (unsafe combinations are rejected)`);
+    }
+  };
+  mustBe('previewRequired', true);
+  mustBe('requireAuthorization', true);
+  mustBe('allowAutomaticRollback', false);
+  mustBe('preserveGitIndex', true);
+  mustBe('requireCurrentFingerprint', true);
+  mustBe('invalidateTestEvidence', true);
+  mustBe('conflictPolicy', 'skip');
+  const granularity =
+    raw.granularity === undefined ? ['task', 'file', 'hunk'] : assertStringArray(raw.granularity, 'recovery.granularity');
+  for (const g of granularity) {
+    if (!RECOVERY_GRANULARITIES.includes(g)) {
+      throw new Error(`recovery.granularity entries must be among: ${RECOVERY_GRANULARITIES.join(', ')}`);
+    }
+  }
+  return {
+    enabled: optBool(raw, 'enabled', false, 'recovery'),
+    granularity: [...new Set(granularity)],
+    previewRequired: true,
+    requireAuthorization: true,
+    conflictPolicy: 'skip',
+    allowAutomaticRollback: false,
+    preserveGitIndex: true,
+    requireCurrentFingerprint: true,
+    invalidateTestEvidence: true,
+  };
+}
+
+function validateVerificationSection(rawInput) {
+  const raw = section(rawInput, 'verification');
+  rejectUnknownKeys(
+    raw,
+    ['requireFreshEvidence', 'distinguishNativeAndHeuristicEvidence', 'requireBuild', 'requireLint', 'requireTypeCheck', 'commands'],
+    'verification',
+  );
+  if (raw.requireFreshEvidence === false) {
+    throw new Error('verification.requireFreshEvidence must remain true');
+  }
+  if (raw.distinguishNativeAndHeuristicEvidence === false) {
+    throw new Error('verification.distinguishNativeAndHeuristicEvidence must remain true');
+  }
+  const rawCommands = section(raw.commands, 'verification.commands');
+  rejectUnknownKeys(rawCommands, ['test', 'build', 'lint', 'typecheck'], 'verification.commands');
+  const commands = {};
+  for (const key of ['test', 'build', 'lint', 'typecheck']) {
+    if (rawCommands[key] !== undefined) {
+      if (typeof rawCommands[key] !== 'string' || !rawCommands[key].trim()) {
+        throw new Error(`verification.commands.${key} must be a non-empty string`);
+      }
+      commands[key] = rawCommands[key].trim();
+    }
+  }
+  const verification = {
+    requireFreshEvidence: true,
+    distinguishNativeAndHeuristicEvidence: true,
+    requireBuild: optBool(raw, 'requireBuild', false, 'verification'),
+    requireLint: optBool(raw, 'requireLint', false, 'verification'),
+    requireTypeCheck: optBool(raw, 'requireTypeCheck', false, 'verification'),
+    commands,
+  };
+  for (const [flag, key] of [
+    ['requireBuild', 'build'],
+    ['requireLint', 'lint'],
+    ['requireTypeCheck', 'typecheck'],
+  ]) {
+    if (verification[flag] && !commands[key]) {
+      throw new Error(`verification.${flag} requires verification.commands.${key}`);
+    }
+  }
+  return verification;
+}
+
+function validateCheckpointsSection(rawInput) {
+  const raw = section(rawInput, 'checkpoints');
+  rejectUnknownKeys(raw, ['history', 'maxFileBytes', 'maxTaskBytes', 'captureFailure'], 'checkpoints');
+  const captureFailure = raw.captureFailure ?? 'warn';
+  if (!['warn', 'block'].includes(captureFailure)) {
+    throw new Error('checkpoints.captureFailure must be "warn" or "block"');
+  }
+  const maxFileBytes =
+    raw.maxFileBytes === undefined ? 8 * 1024 * 1024 : assertNonNegativeInt(raw.maxFileBytes, 'checkpoints.maxFileBytes');
+  const maxTaskBytes =
+    raw.maxTaskBytes === undefined ? 256 * 1024 * 1024 : assertNonNegativeInt(raw.maxTaskBytes, 'checkpoints.maxTaskBytes');
+  if (maxFileBytes < 1 || maxTaskBytes < maxFileBytes) {
+    throw new Error('checkpoints.maxTaskBytes must be >= checkpoints.maxFileBytes >= 1');
+  }
+  return {
+    history: optBool(raw, 'history', false, 'checkpoints'),
+    maxFileBytes,
+    maxTaskBytes,
+    captureFailure,
   };
 }
 
